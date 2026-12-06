@@ -57,6 +57,10 @@ just vet src/App.vue --fix-dry-run --format json
 just vet src/App.vue --fix-safe
 ```
 
+For measured activity after a real interaction, try the experimental
+[opt-in Vue runtime tracer](runtime/reactivity-tracer/README.md). It uses Vue
+development hooks and does not change static analysis or CI results.
+
 ## Configuration
 
 Vue Vet discovers `vue-vet.toml` at the scan root. Use `--config <file>` to

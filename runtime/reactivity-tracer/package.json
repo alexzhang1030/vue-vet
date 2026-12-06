@@ -1,0 +1,13 @@
+{
+  "name": "vue-vet-runtime-reactivity-tracer",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "playwright": "1.61.1",
+    "vue": "3.5.26"
+  },
+  "scripts": {
+    "demo": "node demo/server.mjs",
+    "test": "node --test tracer.test.mjs demo/browser.test.mjs"
+  }
+}
