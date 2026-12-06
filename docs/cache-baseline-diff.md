@@ -72,6 +72,9 @@ merged graph remains deterministic and equivalent to a clean scan
 
 Text output explains retained findings at their unchanged consumer location;
 JSON includes [their existing IDs and the resolved base](./json-output.md).
+Both formats name the restored source only when replacing that one file with
+its base version was enough for the finding not to reproduce. With multiple
+restored files, neither format singles out a file.
 To surface the text even when unchanged lines are not visible in the PR diff,
 run this from the project root in a Bash CI step. Set `BASE_SHA` to the fetched
 PR base commit (for Actions, `github.event.pull_request.base.sha`) and use a

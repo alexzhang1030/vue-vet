@@ -78,6 +78,9 @@ pub struct DiffComparison {
   pub base_commit: String,
   /// IDs of findings newly present in unchanged files; not producer locations.
   pub finding_ids: BTreeSet<String>,
+  /// Repository-relative path, only if exactly one source was restored.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub single_restored_source: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

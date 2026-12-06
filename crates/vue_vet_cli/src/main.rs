@@ -468,15 +468,20 @@ fn main() -> ExitCode {
           .as_ref()
           .and_then(|_| diff::compare_upstream(&session, &snapshot, &changed, reference));
         let mut summary = filter_diff(Arc::unwrap_or_clone(snapshot.summary), &changed);
-        if let Some((base_commit, upstream)) = upstream {
+        if let Some(upstream) = upstream {
           let finding_ids = upstream
+            .diagnostics
             .iter()
             .map(|finding| {
               vue_vet_reporters::report_diagnostic_id(finding, &snapshot.analyzed_files)
             })
             .collect();
-          diff_comparison = Some(vue_vet_reporters::DiffComparison { base_commit, finding_ids });
-          summary.diagnostics.extend(upstream);
+          diff_comparison = Some(vue_vet_reporters::DiffComparison {
+            base_commit: upstream.base_commit,
+            finding_ids,
+            single_restored_source: upstream.single_restored_source,
+          });
+          summary.diagnostics.extend(upstream.diagnostics);
           summary = summary.finish();
         }
         snapshot.summary = Arc::new(summary);
