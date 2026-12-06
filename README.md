@@ -76,6 +76,11 @@ exclude = ["src/generated/**"]
 "vue-vet/accessibility/no-autofocus" = "off"
 ```
 
+**Version compatibility:** `--ignore-test` and the `ignore_test` config key
+are not available in v0.1.24 or earlier. For those releases, use the
+[tagged documentation](https://github.com/alexzhang1030/vue-vet/tree/v0.1.24#configuration)
+and add test-file patterns to `exclude` if needed.
+
 `--ignore-test` skips `.js`, `.ts`, and `.tsx` files named `*.test.*` or
 `*.spec.*`. The flag alone means true. A value uses the usual boolish words
 (`yes`/`no`, `on`/`off`, `true`/`false`, `1`/`0`). The same switch in
