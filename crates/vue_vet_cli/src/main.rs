@@ -454,6 +454,7 @@ fn main() -> ExitCode {
         };
         snapshot.summary = Arc::new(baseline.filter(Arc::unwrap_or_clone(snapshot.summary)));
       }
+      let mut diff_comparison = None;
       if let Some(reference) = &cli.diff {
         let directory = session.workspace_root();
         let changed = match read_git_diff(directory, reference) {
@@ -462,13 +463,19 @@ fn main() -> ExitCode {
             return fail_with_progress(&cli, &mut progress, &error.to_string());
           }
         };
-        let upstream = if cli.baseline.is_some() {
-          diff::compare_upstream(&session, &snapshot, &changed, reference)
-        } else {
-          Vec::new()
-        };
+        let upstream = cli
+          .baseline
+          .as_ref()
+          .and_then(|_| diff::compare_upstream(&session, &snapshot, &changed, reference));
         let mut summary = filter_diff(Arc::unwrap_or_clone(snapshot.summary), &changed);
-        if !upstream.is_empty() {
+        if let Some((base_commit, upstream)) = upstream {
+          let finding_ids = upstream
+            .iter()
+            .map(|finding| {
+              vue_vet_reporters::report_diagnostic_id(finding, &snapshot.analyzed_files)
+            })
+            .collect();
+          diff_comparison = Some(vue_vet_reporters::DiffComparison { base_commit, finding_ids });
           summary.diagnostics.extend(upstream);
           summary = summary.finish();
         }
@@ -501,7 +508,8 @@ fn main() -> ExitCode {
       if flag_enabled(cli.reactivity_tui) && !matches!(cli.format, OutputFormat::Text) {
         return operational_failure(&cli, "--reactivity-tui requires --format text");
       }
-      let report_context = report_context(&cli, &snapshot);
+      let report_context =
+        vue_vet_reporters::ReportContext { diff_comparison, ..report_context(&cli, &snapshot) };
       if let Err(error) = print_summary(&snapshot.summary, cli.format, &report_context) {
         return operational_failure(&cli, &format!("failed to serialize report: {error}"));
       }

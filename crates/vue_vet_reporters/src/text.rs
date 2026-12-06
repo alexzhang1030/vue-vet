@@ -1,12 +1,29 @@
 //! Human text report lines and score footer.
+use std::fmt::Write;
+
 use vue_vet_core::{Diagnostic, MIGRATION_CATEGORY, PRACTICE_CATEGORY, ScanSummary, Severity};
 
-use crate::{ReportContext, color, render_reactivity_footer};
+use crate::{ReportContext, color, render_reactivity_footer, report_diagnostic_id};
 
 pub fn render_text(summary: &ScanSummary, context: &ReportContext) -> String {
   let mut output = render_text_diagnostics(&summary.diagnostics, context.color);
   output.push('\n');
   output.push_str(&render_text_score_footer(summary, context));
+  if let Some(comparison) = &context.diff_comparison {
+    let _ignored = write!(output, "\n\nDiff comparison (base {}):", comparison.base_commit);
+    for finding in &summary.diagnostics {
+      let id = report_diagnostic_id(finding, &context.analyzed_files);
+      if comparison.finding_ids.contains(&id) {
+        let _ignored = write!(
+          output,
+          "\n  {}:{}:{}: finding in unchanged file; not reproduced with Git base source",
+          finding.file.display(),
+          finding.span.line,
+          finding.span.column,
+        );
+      }
+    }
+  }
   output
 }
 

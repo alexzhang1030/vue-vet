@@ -59,6 +59,17 @@ Cache lookup status and structured rejection reasons live on the session
 snapshot and host telemetry. They stay outside the deterministic JSON result so
 cold and warm scans retain byte-identical analysis output.
 
+When the combined CLI baseline/diff scan retains an otherwise-filtered
+finding in an unchanged file, JSON v1 includes an optional `diff_comparison`:
+`base_commit` is the resolved Git commit and `finding_ids` is a sorted list of
+IDs from this report's `diagnostics` array. Those findings were not reproduced
+when only the changed tracked source bytes were restored from that commit.
+The rest of the workspace and the scan configuration stay as they are in the
+current scan; this is not a historical checkout or a
+producer path/line attribution. Reports without retained comparison findings,
+including ordinary changed-line findings and operational failures, omit this
+object. It does not change finding IDs, scores, or baseline fingerprints.
+
 `reactivity` is an additive optional field (still `schema_version` 1). It summarizes the
 static tracer so consumers can tell a clean score is not the same as “tracer did
 nothing.” Totals cover traced modules, bindings, tracking scopes, dependency
