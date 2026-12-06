@@ -361,6 +361,14 @@ Oxc script walk; relaxing it leaves demand facts pointing at the old tree.
 
 ## Cache
 
+The combined baseline/diff CLI path can recover an otherwise-hidden
+after-await watcher finding in an untouched consumer by comparing the same
+finding against a complete affected scan with modified tracked Git source
+bytes restored in memory. Do not use an import-reachability walk as
+diagnostic provenance, nor treat a baseline miss as proof the finding is
+new. The head diagnostic remains unchanged; neither the reporter nor cache
+publishes the comparison snapshot. See the [diff contract](../../docs/cache-baseline-diff.md#diff-mode).
+
 Content keys hash `CACHE_FORMAT_VERSION`, `RULESET_VERSION`,
 `REACTIVITY_GRAPH_VERSION`, `CONVENTIONS_VERSION`, and
 `AnalysisStackIdentity::current()`; `just compat-matrix` gates those against

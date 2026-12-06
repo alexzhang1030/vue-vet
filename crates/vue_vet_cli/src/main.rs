@@ -16,6 +16,7 @@ use vue_vet_session::{
   file_analysis_registry, rule_inventory,
 };
 
+mod diff;
 mod explain;
 mod fixes;
 mod progress;
@@ -461,7 +462,17 @@ fn main() -> ExitCode {
             return fail_with_progress(&cli, &mut progress, &error.to_string());
           }
         };
-        snapshot.summary = Arc::new(filter_diff(Arc::unwrap_or_clone(snapshot.summary), &changed));
+        let upstream = if cli.baseline.is_some() {
+          diff::compare_upstream(&session, &snapshot, &changed, reference)
+        } else {
+          Vec::new()
+        };
+        let mut summary = filter_diff(Arc::unwrap_or_clone(snapshot.summary), &changed);
+        if !upstream.is_empty() {
+          summary.diagnostics.extend(upstream);
+          summary = summary.finish();
+        }
+        snapshot.summary = Arc::new(summary);
       }
       if let Some(path) = &cli.write_baseline
         && let Err(error) = Baseline::from_summary(&snapshot.summary).write(path)
