@@ -17,7 +17,8 @@ permissions:
 jobs:
   benchmarks:
     name: SFC analysis benchmarks
-    runs-on: ubuntu-latest
+    # Keep the simulation runner on the image verified by the benchmark baseline.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
