@@ -69,6 +69,11 @@ current scan; this is not a historical checkout or a
 producer path/line attribution. Reports without retained comparison findings,
 including ordinary changed-line findings and operational failures, omit this
 object. It does not change finding IDs, scores, or baseline fingerprints.
+When exactly one tracked source file was restored, the object adds its
+repository-relative path as `single_restored_source`. This means restoring only
+that file was enough for the listed findings not to reproduce in the comparison.
+It does not establish a particular producer statement or exact causal line.
+Joint comparisons omit this field rather than attribute findings to one file.
 
 `reactivity` is an additive optional field (still `schema_version` 1). It summarizes the
 static tracer so consumers can tell a clean score is not the same as “tracer did

@@ -5,6 +5,18 @@ use vue_vet_cache::{Baseline, ChangedLines};
 use vue_vet_core::{Diagnostic, ScanSummary};
 use vue_vet_session::{AnalysisSnapshot, ChangeSet, ProjectSession};
 
+pub struct UpstreamComparison {
+  pub base_commit: String,
+  pub single_restored_source: Option<String>,
+  pub diagnostics: Vec<Diagnostic>,
+}
+
+struct BaseSources {
+  commit: String,
+  single_restored_source: Option<String>,
+  overlays: ChangeSet,
+}
+
 const UPSTREAM_SENSITIVE_RULE: &str = "vue-vet/reactivity/no-after-await-watch-effect-dependency";
 
 /// The caller has already applied the user baseline. Use the ordinary changed-line
@@ -14,7 +26,7 @@ pub fn compare_upstream(
   snapshot: &AnalysisSnapshot,
   changed: &ChangedLines,
   reference: &str,
-) -> Option<(String, Vec<Diagnostic>)> {
+) -> Option<UpstreamComparison> {
   if !snapshot.complete() || changed.files.is_empty() {
     return None;
   }
@@ -36,12 +48,12 @@ pub fn compare_upstream(
   if candidates.diagnostics.is_empty() {
     return None;
   }
-  let (commit, overlays) = base_sources(session.workspace_root(), snapshot, changed, reference)?;
+  let sources = base_sources(session.workspace_root(), snapshot, changed, reference)?;
 
   // At this point all report data is in the head snapshot. This terminal-only
   // compare changes in-memory inputs, not worktree files, and no caller gets
   // the counterfactual snapshot as the report.
-  session.apply_changes(overlays).ok()?;
+  session.apply_changes(sources.overlays).ok()?;
   let base = session.analyze_affected().ok()?;
   if !base.complete() {
     return None;
@@ -50,7 +62,11 @@ pub fn compare_upstream(
     .diagnostics
     .retain(|finding| base.coverage.analyzed_source_files.contains(&finding.file));
   let diagnostics = Baseline::from_summary(&base.summary).filter(candidates).diagnostics;
-  (!diagnostics.is_empty()).then_some((commit, diagnostics))
+  (!diagnostics.is_empty()).then_some(UpstreamComparison {
+    base_commit: sources.commit,
+    single_restored_source: sources.single_restored_source,
+    diagnostics,
+  })
 }
 
 fn base_sources(
@@ -58,7 +74,7 @@ fn base_sources(
   snapshot: &AnalysisSnapshot,
   changed: &ChangedLines,
   reference: &str,
-) -> Option<(String, ChangeSet)> {
+) -> Option<BaseSources> {
   // Git lists repository-relative paths, while the scan names workspace-relative
   // paths. Only compare when both roots coincide; never guess a path identity.
   if !git(root, &["rev-parse", "--show-prefix"])?.trim_end().is_empty() {
@@ -97,12 +113,17 @@ fn base_sources(
     return None;
   }
 
+  // Take the path from the validated inputs, not naïve import reachability.
+  let single_restored_source = match paths.as_slice() {
+    [path] => Some((*path).to_owned()),
+    _ => None,
+  };
   let mut files = BTreeMap::new();
   for path in paths {
     let source = git(root, &["cat-file", "blob", &format!("{commit}:{path}")])?;
     files.insert(root.join(path), Some(source));
   }
-  Some((commit.into(), ChangeSet { files }))
+  Some(BaseSources { commit: commit.into(), single_restored_source, overlays: ChangeSet { files } })
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {

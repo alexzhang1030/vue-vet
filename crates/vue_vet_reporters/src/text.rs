@@ -11,6 +11,9 @@ pub fn render_text(summary: &ScanSummary, context: &ReportContext) -> String {
   output.push_str(&render_text_score_footer(summary, context));
   if let Some(comparison) = &context.diff_comparison {
     let _ignored = write!(output, "\n\nDiff comparison (base {}):", comparison.base_commit);
+    if let Some(path) = &comparison.single_restored_source {
+      let _ignored = write!(output, "\n  Only source restored to Git base: {path:?}");
+    }
     for finding in &summary.diagnostics {
       let id = report_diagnostic_id(finding, &context.analyzed_files);
       if comparison.finding_ids.contains(&id) {

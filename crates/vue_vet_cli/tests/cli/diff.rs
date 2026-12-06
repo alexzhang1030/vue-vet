@@ -96,6 +96,7 @@ fn combined_diff_and_baseline_detect_new_unchanged_consumer_warning() {
   // Leave an existing finding outside the saved baseline. Only comparing
   // against the real diff base can distinguish it from the new consumer issue.
   project.write_source("Unbaselined.vue", LOCAL);
+  project.write_source("context.ts", "export const context = 0\n");
   git(root, &["add", "."]);
   git(root, &["commit", "-m", "baseline commit"]);
   let producer = project.write_source("composables/useSearch.ts", REF);
@@ -131,6 +132,10 @@ fn combined_diff_and_baseline_detect_new_unchanged_consumer_warning() {
     comparison.and_then(|value| value.get("base_commit")).and_then(Value::as_str),
     Some(base_commit.as_str())
   );
+  assert_eq!(
+    combined_report.pointer("/diff_comparison/single_restored_source").and_then(Value::as_str),
+    Some("composables/useSearch.ts")
+  );
   let finding_id = finding.and_then(|value| value.get("id"));
   let compared_ids =
     comparison.and_then(|value| value.get("finding_ids")).and_then(Value::as_array);
@@ -144,7 +149,30 @@ fn combined_diff_and_baseline_detect_new_unchanged_consumer_warning() {
     text.contains("App.vue:8:21: finding in unchanged file; not reproduced with Git base source"),
     "{text}"
   );
+  assert!(
+    text.contains("Only source restored to Git base: \"composables/useSearch.ts\""),
+    "{text}"
+  );
   assert_eq!(fs::read_to_string(&producer).ok().as_deref(), Some(REF));
+
+  // Both tracked files are restored together. The regression still survives
+  // the gate, but the report must not guess which of the two files mattered.
+  project.write_source("context.ts", "export const context = 1\n");
+  let multi = vet_report(root, &args, 1);
+  assert_eq!(diagnostics(&multi), combined);
+  assert_eq!(
+    multi.pointer("/diff_comparison/finding_ids"),
+    combined_report.pointer("/diff_comparison/finding_ids")
+  );
+  assert!(
+    multi.pointer("/diff_comparison/single_restored_source").is_none(),
+    "joint comparison must not name an individual source"
+  );
+  let multi_text = vet_output(root, "text", &args, 1);
+  let multi_text = String::from_utf8_lossy(&multi_text);
+  assert!(multi_text.contains("Diff comparison (base "), "{multi_text}");
+  assert!(!multi_text.contains("Only source restored"), "{multi_text}");
+  project.write_source("context.ts", "export const context = 0\n");
 
   // The narrow comparison fails closed on additions: no synthetic base state
   // is inferred when a changed source has no corresponding old blob.
