@@ -48,6 +48,9 @@ jobs:
           node-version: '22'
       - uses: extractions/setup-just@v3
       - run: just npm-test
+      - name: Verify PR-gate adoption example
+        working-directory: examples/pr-gate-watch-effect
+        run: npm ci --ignore-scripts && node demo.mjs --workflow
 
   compat:
     name: Compatibility matrix

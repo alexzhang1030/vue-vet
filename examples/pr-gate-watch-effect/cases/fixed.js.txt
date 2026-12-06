@@ -1,0 +1,12 @@
+import { ref, watchEffect } from 'vue'
+
+export function useDelayedCounter() {
+  const count = ref(0)
+  const visible = ref(-1)
+  const stop = watchEffect(async () => {
+    const latestCount = count.value
+    await Promise.resolve()
+    visible.value = latestCount
+  })
+  return { count, visible, stop }
+}
