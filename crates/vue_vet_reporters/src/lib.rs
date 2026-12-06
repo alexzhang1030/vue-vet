@@ -4,7 +4,7 @@
 //! for JSON). Does not own session state, run analysis, or mutate files.
 //! Explain domain models stay in core/session; this crate formats them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use vue_vet_core::ScanSummary;
@@ -72,6 +72,14 @@ pub enum ReportFramework {
   Nuxt,
 }
 
+/// Report-only evidence from the bounded Git-base source comparison.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DiffComparison {
+  pub base_commit: String,
+  /// IDs of findings newly present in unchanged files; not producer locations.
+  pub finding_ids: BTreeSet<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReportContext {
   pub mode: ReportMode,
@@ -86,6 +94,7 @@ pub struct ReportContext {
   pub reactivity: Option<ReactivityDigest>,
   /// Structural component `uses` / `used_by` (not prop dataflow).
   pub component_nav: Option<ComponentNavDigest>,
+  pub diff_comparison: Option<DiffComparison>,
   /// When true, text reports wrap ANSI styles. Default false for snapshots / CI.
   pub color: bool,
 }
@@ -102,6 +111,7 @@ impl Default for ReportContext {
       skipped_check_reasons: BTreeMap::new(),
       reactivity: None,
       component_nav: None,
+      diff_comparison: None,
       color: false,
     }
   }

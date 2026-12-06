@@ -8,8 +8,8 @@ use vue_vet_core::{
 };
 
 use crate::{
-  ComponentNavDigest, JSON_SCHEMA_VERSION, ReactivityDigest, ReportContext, ReportFramework,
-  ReportMode, documentation_path,
+  ComponentNavDigest, DiffComparison, JSON_SCHEMA_VERSION, ReactivityDigest, ReportContext,
+  ReportFramework, ReportMode, documentation_path,
 };
 
 #[derive(Serialize)]
@@ -26,6 +26,8 @@ struct JsonReport<'a> {
   reactivity: Option<&'a ReactivityDigest>,
   #[serde(skip_serializing_if = "Option::is_none")]
   component_nav: Option<&'a ComponentNavDigest>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  diff_comparison: Option<&'a DiffComparison>,
   error: Option<JsonError<'a>>,
 }
 
@@ -137,6 +139,7 @@ pub fn render_json(
     evidence: &context.evidence,
     reactivity: context.reactivity.as_ref(),
     component_nav: context.component_nav.as_ref(),
+    diff_comparison: context.diff_comparison.as_ref(),
     error: None,
   };
   serde_json::to_string_pretty(&report)
@@ -173,6 +176,7 @@ pub fn render_error(message: &str, context: &ReportContext) -> Result<String, se
     evidence: &evidence,
     reactivity: context.reactivity.as_ref(),
     component_nav: context.component_nav.as_ref(),
+    diff_comparison: None,
     error: Some(JsonError { message }),
   };
   serde_json::to_string_pretty(&report)

@@ -66,3 +66,28 @@ file-rule results, and invalidates dependent consumers; normal edits neither
 walk/read the whole workspace nor rebuild unrelated project partitions, and the
 merged graph remains deterministic and equivalent to a clean scan
 ([architecture](../.agents/docs/architecture.md#performance-model-oxlint-inspired)).
+
+
+### Show comparison evidence in a pull request
+
+Text output explains retained findings at their unchanged consumer location;
+JSON includes [their existing IDs and the resolved base](./json-output.md).
+To surface the text even when unchanged lines are not visible in the PR diff,
+run this from the project root in a Bash CI step. Set `BASE_SHA` to the fetched
+PR base commit (for Actions, `github.event.pull_request.base.sha`) and use a
+baseline committed from the accepted project state.
+
+```bash
+status=0
+vue-vet . --baseline vue-vet-baseline.json --diff "$BASE_SHA" \
+  --deny-warnings --format text --color never > vue-vet-report.txt || status=$?
+cat vue-vet-report.txt
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  printf '### Vue Vet\n\n' >> "$GITHUB_STEP_SUMMARY"
+  sed 's/^/    /' vue-vet-report.txt >> "$GITHUB_STEP_SUMMARY"
+fi
+exit "$status"
+```
+
+For added, deleted, renamed, or unsupported changes, remove `--diff` to
+enforce newly reported findings across the full project.

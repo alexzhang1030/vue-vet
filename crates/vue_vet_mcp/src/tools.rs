@@ -302,6 +302,7 @@ fn report_context(path: &Path, snapshot: &AnalysisSnapshot) -> ReportContext {
     skipped_check_reasons,
     reactivity: Some(reactivity_digest(snapshot)),
     component_nav: None,
+    diff_comparison: None,
     color: false,
   }
 }

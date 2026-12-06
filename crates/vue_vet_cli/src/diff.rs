@@ -14,9 +14,9 @@ pub fn compare_upstream(
   snapshot: &AnalysisSnapshot,
   changed: &ChangedLines,
   reference: &str,
-) -> Vec<Diagnostic> {
+) -> Option<(String, Vec<Diagnostic>)> {
   if !snapshot.complete() || changed.files.is_empty() {
-    return Vec::new();
+    return None;
   }
 
   let mut candidates = ScanSummary {
@@ -34,28 +34,23 @@ pub fn compare_upstream(
     score: 100,
   };
   if candidates.diagnostics.is_empty() {
-    return Vec::new();
+    return None;
   }
-  let Some(overlays) = base_sources(session.workspace_root(), snapshot, changed, reference) else {
-    return Vec::new();
-  };
+  let (commit, overlays) = base_sources(session.workspace_root(), snapshot, changed, reference)?;
 
   // At this point all report data is in the head snapshot. This terminal-only
   // compare changes in-memory inputs, not worktree files, and no caller gets
   // the counterfactual snapshot as the report.
-  if session.apply_changes(overlays).is_err() {
-    return Vec::new();
-  }
-  let Ok(base) = session.analyze_affected() else {
-    return Vec::new();
-  };
+  session.apply_changes(overlays).ok()?;
+  let base = session.analyze_affected().ok()?;
   if !base.complete() {
-    return Vec::new();
+    return None;
   }
   candidates
     .diagnostics
     .retain(|finding| base.coverage.analyzed_source_files.contains(&finding.file));
-  Baseline::from_summary(&base.summary).filter(candidates).diagnostics
+  let diagnostics = Baseline::from_summary(&base.summary).filter(candidates).diagnostics;
+  (!diagnostics.is_empty()).then_some((commit, diagnostics))
 }
 
 fn base_sources(
@@ -63,7 +58,7 @@ fn base_sources(
   snapshot: &AnalysisSnapshot,
   changed: &ChangedLines,
   reference: &str,
-) -> Option<ChangeSet> {
+) -> Option<(String, ChangeSet)> {
   // Git lists repository-relative paths, while the scan names workspace-relative
   // paths. Only compare when both roots coincide; never guess a path identity.
   if !git(root, &["rev-parse", "--show-prefix"])?.trim_end().is_empty() {
@@ -107,7 +102,7 @@ fn base_sources(
     let source = git(root, &["cat-file", "blob", &format!("{commit}:{path}")])?;
     files.insert(root.join(path), Some(source));
   }
-  Some(ChangeSet { files })
+  Some((commit.into(), ChangeSet { files }))
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {

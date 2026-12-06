@@ -46,6 +46,7 @@ pub fn report_context(cli: &Cli, snapshot: &AnalysisSnapshot) -> ReportContext {
     skipped_check_reasons,
     reactivity: Some(digest),
     component_nav,
+    diff_comparison: None,
     color: color_enabled(cli.color),
   }
 }
@@ -311,6 +312,7 @@ pub fn operational_failure(cli: &Cli, message: &str) -> ExitCode {
       skipped_check_reasons: BTreeMap::from([("scan".into(), message.into())]),
       reactivity: None,
       component_nav: None,
+      diff_comparison: None,
       color: false,
     };
     match render_error(message, &context) {

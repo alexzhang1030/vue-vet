@@ -26,7 +26,7 @@ watchEffect(async () => {
 const PLAIN: &str = "export const useSearch = () => ({ value: 'first' })\n";
 const REF: &str = "import { ref } from 'vue'\nexport const useSearch = () => ref('first')\n";
 
-fn git(root: &Path, args: &[&str]) {
+fn git(root: &Path, args: &[&str]) -> String {
   let output = Command::new("git")
     .current_dir(root)
     .args([
@@ -39,30 +39,41 @@ fn git(root: &Path, args: &[&str]) {
     ])
     .args(args)
     .output();
-  assert!(
-    output.is_ok_and(|output| output.status.success()),
-    "fixture git command failed: {args:?}"
-  );
+  let output = output.ok().filter(|output| output.status.success());
+  assert!(output.is_some(), "fixture git command failed: {args:?}");
+  output.map_or_else(String::new, |output| String::from_utf8_lossy(&output.stdout).trim().into())
 }
 
-#[expect(clippy::panic, reason = "subprocess and JSON failures must fail the integration test")]
-fn vet(root: &Path, args: &[&str], expected: i32) -> Vec<Value> {
+#[expect(clippy::panic, reason = "subprocess failure must fail the integration test")]
+fn vet_output(root: &Path, format: &str, args: &[&str], expected: i32) -> Vec<u8> {
   let Ok(output) = Command::new(env!("CARGO_BIN_EXE_vue-vet"))
     .current_dir(root)
-    .args([".", "--format", "json", "--no-cache"])
+    .args([".", "--format", format, "--no-cache"])
     .args(args)
     .output()
   else {
     panic!("failed to run vue-vet fixture");
   };
   assert_eq!(output.status.code(), Some(expected), "{}", String::from_utf8_lossy(&output.stdout));
-  let report: Value = serde_json::from_slice(&output.stdout)
-    .unwrap_or_else(|error| panic!("invalid fixture JSON: {error}"));
+  output.stdout
+}
+
+#[expect(clippy::panic, reason = "invalid JSON must fail the integration test")]
+fn vet_report(root: &Path, args: &[&str], expected: i32) -> Value {
+  serde_json::from_slice(&vet_output(root, "json", args, expected))
+    .unwrap_or_else(|error| panic!("invalid fixture JSON: {error}"))
+}
+
+#[expect(clippy::panic, reason = "missing diagnostics must fail the integration test")]
+fn diagnostics(report: &Value) -> &[Value] {
   report
     .get("diagnostics")
     .and_then(Value::as_array)
-    .cloned()
-    .unwrap_or_else(|| panic!("missing fixture diagnostics"))
+    .map_or_else(|| panic!("missing fixture diagnostics"), Vec::as_slice)
+}
+
+fn vet(root: &Path, args: &[&str], expected: i32) -> Vec<Value> {
+  diagnostics(&vet_report(root, args, expected)).to_vec()
 }
 
 fn setup(project: &TempProject, producer: &str) {
@@ -89,13 +100,19 @@ fn combined_diff_and_baseline_detect_new_unchanged_consumer_warning() {
   git(root, &["commit", "-m", "baseline commit"]);
   let producer = project.write_source("composables/useSearch.ts", REF);
 
-  let full = vet(root, &["--baseline", "baseline.json", "--deny-warnings"], 1);
+  let full_report = vet_report(root, &["--baseline", "baseline.json", "--deny-warnings"], 1);
+  assert!(
+    full_report.get("diff_comparison").is_none(),
+    "baseline-only scans did not compare Git source"
+  );
+  let full = diagnostics(&full_report);
   assert_eq!(full.len(), 2, "full scan includes both unbaselined warnings");
   let diff_only = vet(root, &["--diff", "HEAD", "--deny-warnings"], 0);
   assert_eq!(diff_only, Vec::<Value>::new());
 
   let args = ["--baseline", "baseline.json", "--diff", "HEAD", "--deny-warnings"];
-  let combined = vet(root, &args, 1);
+  let combined_report = vet_report(root, &args, 1);
+  let combined = diagnostics(&combined_report);
   assert_eq!(combined.len(), 1, "only the new consumer finding survives");
   let finding = combined.first();
   assert_eq!(finding.and_then(|value| value.get("rule_id")).and_then(Value::as_str), Some(RULE));
@@ -108,14 +125,34 @@ fn combined_diff_and_baseline_detect_new_unchanged_consumer_warning() {
     finding.is_some_and(|value| full.contains(value)),
     "normal finding identity is unchanged"
   );
+  let base_commit = git(root, &["rev-parse", "HEAD"]);
+  let comparison = combined_report.get("diff_comparison");
+  assert_eq!(
+    comparison.and_then(|value| value.get("base_commit")).and_then(Value::as_str),
+    Some(base_commit.as_str())
+  );
+  let finding_id = finding.and_then(|value| value.get("id"));
+  let compared_ids =
+    comparison.and_then(|value| value.get("finding_ids")).and_then(Value::as_array);
+  assert_eq!(compared_ids.map(Vec::len), Some(1));
+  assert_eq!(compared_ids.and_then(|ids| ids.first()), finding_id);
+  assert!(finding_id.is_some(), "comparison must point at the unchanged stable JSON id");
+  let text = vet_output(root, "text", &args, 1);
+  let text = String::from_utf8_lossy(&text);
+  assert!(text.contains(&format!("Diff comparison (base {base_commit}):")), "{text}");
+  assert!(
+    text.contains("App.vue:8:21: finding in unchanged file; not reproduced with Git base source"),
+    "{text}"
+  );
   assert_eq!(fs::read_to_string(&producer).ok().as_deref(), Some(REF));
 
   // The narrow comparison fails closed on additions: no synthetic base state
   // is inferred when a changed source has no corresponding old blob.
   project.write_source("new.ts", "export const added = true\n");
   git(root, &["add", "new.ts"]);
-  let unsupported = vet(root, &args, 0);
-  assert_eq!(unsupported, Vec::<Value>::new());
+  let unsupported = vet_report(root, &args, 0);
+  assert!(diagnostics(&unsupported).is_empty(), "unsupported diff must use ordinary filtering");
+  assert!(unsupported.get("diff_comparison").is_none(), "unsupported diff cannot carry evidence");
 
   // A tracked unrelated edit does not surface a preexisting consumer finding
   // even when the user supplied a stale baseline that did not include it.
@@ -123,8 +160,12 @@ fn combined_diff_and_baseline_detect_new_unchanged_consumer_warning() {
   git(root, &["add", "."]);
   git(root, &["commit", "-m", "consumer finding now exists at HEAD"]);
   project.write_source("unrelated.ts", "export const unrelated = 1\n");
-  let unrelated = vet(root, &args, 0);
-  assert_eq!(unrelated, Vec::<Value>::new());
+  let unrelated = vet_report(root, &args, 0);
+  assert!(diagnostics(&unrelated).is_empty(), "old finding must not be reported");
+  assert!(
+    unrelated.get("diff_comparison").is_none(),
+    "old finding cannot carry comparison evidence"
+  );
   let primary = vet(root, &["--diff", "HEAD", "--deny-warnings"], 0);
   assert_eq!(primary, Vec::<Value>::new());
 
@@ -134,7 +175,12 @@ fn combined_diff_and_baseline_detect_new_unchanged_consumer_warning() {
     "Unbaselined.vue",
     &LOCAL.replace("console.log(name.value)", "console.warn(name.value)"),
   );
-  let primary = vet(root, &["--diff", "HEAD", "--deny-warnings"], 1);
+  let primary_report = vet_report(root, &args, 1);
+  assert!(
+    primary_report.get("diff_comparison").is_none(),
+    "ordinary changed lines are not comparator evidence"
+  );
+  let primary = diagnostics(&primary_report);
   assert_eq!(primary.len(), 1);
   assert_eq!(
     primary.first().and_then(|value| value.get("file")).and_then(Value::as_str),
