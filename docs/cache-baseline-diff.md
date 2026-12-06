@@ -34,6 +34,9 @@ Fingerprints include the rule ID, normalized path, source offset, and message.
 `--baseline <file>` hides only exact matches; moved, changed, or new findings
 remain visible.
 
+For a copyable GitHub Actions gate that reads the baseline from the trusted
+PR base commit, see the [runtime-verified watchEffect adoption case](../examples/pr-gate-watch-effect/README.md).
+
 ## Diff mode
 
 `--diff <ref>` invokes Git with argument arrays and reads changed paths as
