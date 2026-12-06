@@ -41,6 +41,21 @@ NUL-delimited data. Per-file findings are retained on added lines. Project-level
 findings are always retained because a changed dependency can cause the best
 diagnostic location to be in a distant consumer or newly unused component.
 
+With both `--baseline` and `--diff`, the CLI can also retain a new
+`no-after-await-watch-effect-dependency` warning in an otherwise untouched
+consumer. It compares the finding against a second in-memory scan with the
+changed source files restored to the diff base, under the same active
+configuration. Existing baseline entries and findings already present in
+the comparison remain hidden. The reported location is still the consumer
+read; the comparison does not identify a specific producer or source line.
+
+This narrow comparison runs only if a candidate would otherwise be hidden,
+the Git and scan workspace roots coincide, the reference resolves to a
+commit, and the tracked diff contains only modifications to already analyzed
+source files. Adds, deletions, renames, config changes, non-UTF-8 inputs, and
+incomplete comparisons fall back to the ordinary changed-line filter. Use a
+full scan with `--baseline` and without `--diff` for general cross-file gating.
+
 This intentionally favors completeness over an aggressively narrow diff. The
 graph invalidation inputs are available for future consumer-level scheduling;
 incremental results must remain equivalent to a clean scan.
