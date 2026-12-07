@@ -638,7 +638,9 @@ independently versioned formats.
 
 This experimental verifier is available only in a source build with the
 `patch-verifier` Cargo feature. The default npm package and release binary
-do not include the flag. Pin the tool checkout to a reviewed commit and use
+do not include the flag. For a prebuilt Linux x64 CI artifact, see
+[Run the patch verifier without Cargo](patch-verifier-ci.md). To build from
+source, pin the tool checkout to a reviewed commit and use
 the Rust toolchain specified by that checkout:
 
 ```sh
