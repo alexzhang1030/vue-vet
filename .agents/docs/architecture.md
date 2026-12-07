@@ -143,7 +143,11 @@ Standing decisions: `AnalysisProduct` lets LSP publish diagnostics without the
 full graph DTO (`analyze_affected_product` / `diagnostics_for`). Linking cache
 skips export/provide/seed fixed points when the linking surface (imports,
 exports, locals, provides, injects — not `local_graph`) and links are
-unchanged. Disk-cache hits stay cache-load cheap; empty session IR is seeded
+unchanged. Retained subsets compare unchanged linking surfaces via an ordered
+merge of the two maps, not per-module lookups. On sparse edits, silent reuse
+counts exclude dropped, input, and emitted ids, and retention removes only
+known deletion/failed-input candidates. Dense changes keep the full sweep.
+Disk-cache hits stay cache-load cheap; empty session IR is seeded
 on the first dirty analyze via `force_full_parse`. Single-file algorithms are
 `TrackingScopeIR`, Vize bottom-up `SubtreeSummary`, `SfcBlockRevisions`,
 `returns_by_function`, and a shared `SourceContext` (`Arc<str>` +
