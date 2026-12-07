@@ -1,0 +1,106 @@
+name: Patch verifier artifact
+
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/patch-verifier-artifact.yml'
+      - 'scripts/smoke-patch-verifier-artifact.py'
+      - 'docs/patch-verifier-ci.md'
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/patch-verifier-artifact.yml'
+      - 'scripts/smoke-patch-verifier-artifact.py'
+      - 'docs/patch-verifier-ci.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: patch-verifier-artifact-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build opt-in Linux x64 artifact
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      zip-sha256: ${{ steps.upload.outputs.artifact-digest }}
+      revision: ${{ steps.build.outputs.revision }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build pinned feature
+        id: build
+        shell: bash
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          rustup show active-toolchain
+          cargo build --locked --release -p vue-vet --target x86_64-unknown-linux-gnu --features patch-verifier
+          binary=target/x86_64-unknown-linux-gnu/release/vue-vet
+          "$binary" --help | grep -- --verify-reactivity-before
+          mkdir -p patch-verifier-artifact
+          install -m 0755 "$binary" patch-verifier-artifact/vue-vet-patch-verifier
+          printf '%s\n' "$REVISION" > patch-verifier-artifact/REVISION
+          printf 'revision=%s\n' "$REVISION" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: upload
+        with:
+          name: vue-vet-patch-verifier-linux-x64-${{ steps.build.outputs.revision }}
+          path: patch-verifier-artifact/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Record artifact pins
+        shell: bash
+        env:
+          REVISION: ${{ steps.build.outputs.revision }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ZIP_SHA256: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          {
+            printf '### Linux x64 patch verifier pins\n\n'
+            printf 'Run: %s\n\n' "$GITHUB_RUN_ID"
+            printf '```sh\nVUE_VET_REVISION=%s\nVUE_VET_ARTIFACT_ID=%s\nVUE_VET_ZIP_SHA256=%s\n```\n' \
+              "$REVISION" "$ARTIFACT_ID" "$ZIP_SHA256"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  consumer:
+    name: Smoke downloaded verifier without Cargo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: build
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.build.outputs.revision }}
+          persist-credentials: false
+          sparse-checkout: |
+            docs/patch-verifier-ci.md
+            scripts/smoke-patch-verifier-artifact.py
+          sparse-checkout-cone-mode: false
+      - name: Test the documented consumer
+        env:
+          VUE_VET_REVISION: ${{ needs.build.outputs.revision }}
+          VUE_VET_ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+          VUE_VET_ZIP_SHA256: ${{ needs.build.outputs.zip-sha256 }}
+          VUE_VET_ACTIONS_TOKEN: ${{ github.token }}
+        run: python3 scripts/smoke-patch-verifier-artifact.py
