@@ -3,7 +3,7 @@ use std::fmt::Write;
 
 use serde::Serialize;
 
-use vue_vet_core::{ReactiveGuardRole, ScopeExplain, ScopeExplainDep};
+use vue_vet_core::{ReactiveGuardRole, ScopeExplain, ScopeExplainDep, SourceSpan};
 
 #[derive(Serialize)]
 pub struct ScopeDiff<'a> {
@@ -17,6 +17,23 @@ pub struct ScopeDiff<'a> {
   unpaired_offset_paths: bool,
   changes: Vec<PathChange<'a>>,
   /// Conditional read paths whose predicate evidence could not be compared.
+  uncompared_predicates: Vec<&'a str>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  imported_helper: Option<Box<HelperChange<'a>>>,
+}
+
+#[derive(Serialize)]
+struct HelperChange<'a> {
+  caller_module_id: &'a str,
+  definition_module_id: &'a str,
+  export: &'a str,
+  before_local: &'a str,
+  after_local: &'a str,
+  before_call: SourceSpan,
+  after_call: SourceSpan,
+  before_definition: SourceSpan,
+  after_definition: SourceSpan,
+  changes: Vec<PathChange<'a>>,
   uncompared_predicates: Vec<&'a str>,
 }
 
@@ -147,6 +164,7 @@ pub fn compare<'a>(
     unpaired_offset_paths: before_unpaired || after_unpaired,
     changes,
     uncompared_predicates,
+    imported_helper: None,
   })
 }
 
@@ -218,7 +236,43 @@ fn paired_conditions<'a>(
   result
 }
 
-impl ScopeDiff<'_> {
+impl<'a> ScopeDiff<'a> {
+  #[cold]
+  pub fn attach_helper(
+    &mut self,
+    before: &'a vue_vet_reactivity::ScopedHelper,
+    after: &'a vue_vet_reactivity::ScopedHelper,
+  ) {
+    if before.scope.module_id != after.scope.module_id
+      || before.call.exported != after.call.exported
+    {
+      return;
+    }
+    let Ok(diff) = compare(
+      std::slice::from_ref(&before.scope),
+      std::slice::from_ref(&after.scope),
+      [&before.conditions, &after.conditions],
+    ) else {
+      return;
+    };
+    if diff.changes.is_empty() && diff.uncompared_predicates.is_empty() {
+      return;
+    }
+    self.imported_helper = Some(Box::new(HelperChange {
+      caller_module_id: self.module_id,
+      definition_module_id: &after.scope.module_id,
+      export: &after.call.exported,
+      before_local: &before.call.local,
+      after_local: &after.call.local,
+      before_call: before.call.span,
+      after_call: after.call.span,
+      before_definition: before.scope.span,
+      after_definition: after.scope.span,
+      changes: diff.changes,
+      uncompared_predicates: diff.uncompared_predicates,
+    }));
+  }
+
   #[cold]
   pub fn render_json(&self) -> Result<String, serde_json::Error> {
     serde_json::to_string_pretty(self)
@@ -240,45 +294,69 @@ impl ScopeDiff<'_> {
     if self.unpaired_offset_paths {
       text.push_str("Paths with generated offset identities were not compared.\n");
     }
-    for path in &self.uncompared_predicates {
-      let _write =
-        writeln!(text, "{path}: predicate comparison unknown (unsupported or ambiguous)");
-    }
-    if self.changes.is_empty() {
+    render_paths(&mut text, &self.changes, &self.uncompared_predicates);
+    if self.changes.is_empty() && self.imported_helper.is_none() {
       text.push_str("No difference in comparable static evidence.\n");
     }
-    for change in &self.changes {
-      let property = change.property.map_or_else(String::new, |name| format!(".{name}"));
-      let _write = writeln!(text, "{}{property}: {}", change.binding, change.change.label());
-      for (label, reads, condition) in [
-        ("before", &change.before, change.before_condition),
-        ("after", &change.after, change.after_condition),
+    if let Some(helper) = &self.imported_helper {
+      let _write = writeln!(
+        text,
+        "bounded comparison via direct import {}:{}",
+        helper.definition_module_id, helper.export
+      );
+      for (side, local, call, def) in [
+        ("before", helper.before_local, helper.before_call, helper.before_definition),
+        ("after", helper.after_local, helper.after_call, helper.after_definition),
       ] {
-        if reads.is_empty() {
-          let _write = writeln!(text, "  {label}: no modeled read");
-        }
-        for read in reads {
-          let _write = write!(
-            text,
-            "  {label} {}:{} — {}",
-            read.span.line, read.span.column, read.reason_label
-          );
-          for guard in &read.guard_evidence {
-            let property =
-              guard.property.as_ref().map_or_else(String::new, |name| format!(".{name}"));
-            let _write = write!(
-              text,
-              "; guard {}{property} at {}:{}",
-              guard.binding, guard.span.line, guard.span.column
-            );
-          }
-          if let Some(condition) = condition {
-            let _write = write!(text, "; branch {condition}");
-          }
-          text.push('\n');
-        }
+        let _write = writeln!(
+          text,
+          "  {side}: {local}() at {}:{}:{}; definition at {}:{}:{}",
+          helper.caller_module_id,
+          call.line,
+          call.column,
+          helper.definition_module_id,
+          def.line,
+          def.column
+        );
       }
+      render_paths(&mut text, &helper.changes, &helper.uncompared_predicates);
     }
     text
+  }
+}
+
+#[cold]
+fn render_paths(text: &mut String, changes: &[PathChange<'_>], uncompared: &[&str]) {
+  for path in uncompared {
+    let _write = writeln!(text, "{path}: predicate comparison unknown (unsupported or ambiguous)");
+  }
+  for change in changes {
+    let property = change.property.map_or_else(String::new, |name| format!(".{name}"));
+    let _write = writeln!(text, "{}{property}: {}", change.binding, change.change.label());
+    for (label, reads, condition) in [
+      ("before", &change.before, change.before_condition),
+      ("after", &change.after, change.after_condition),
+    ] {
+      if reads.is_empty() {
+        let _write = writeln!(text, "  {label}: no modeled read");
+      }
+      for read in reads {
+        let _write =
+          write!(text, "  {label} {}:{} — {}", read.span.line, read.span.column, read.reason_label);
+        for guard in &read.guard_evidence {
+          let property =
+            guard.property.as_ref().map_or_else(String::new, |name| format!(".{name}"));
+          let _write = write!(
+            text,
+            "; guard {}{property} at {}:{}",
+            guard.binding, guard.span.line, guard.span.column
+          );
+        }
+        if let Some(condition) = condition {
+          let _write = write!(text, "; branch {condition}");
+        }
+        text.push('\n');
+      }
+    }
   }
 }

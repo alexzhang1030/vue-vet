@@ -141,6 +141,38 @@ fn finish_scope(build: ScopeBuild<'_>) -> TrackingScopeFact {
   }
 }
 
+/// Reuse the normal scope collector over the resolved helper, without running Vue.
+pub(super) fn explain_helper_body<'a>(
+  semantic: &'a oxc_semantic::Semantic<'a>,
+  module: &super::ModuleSource,
+  bindings: &[ReactiveBindingFact],
+  function: &oxc_ast::ast::Function<'a>,
+  export: &str,
+) -> Option<TrackingScopeFact> {
+  let body = function.body.as_deref()?;
+  let imported_bindings = BTreeMap::new();
+  let index = FileTraceIndex::build(semantic, &imported_bindings);
+  let ir = ScopeIrIndex::build(semantic, &imported_bindings);
+  Some(finish_scope(ScopeBuild {
+    kind: TrackingScopeKind::Computed,
+    callee: export.to_owned(),
+    span: source_span(module.span_origin(), module.source_offset, function.span),
+    binding: Some(export.to_owned()),
+    semantic,
+    scope_id: function.node_id.get(),
+    body: Some(body),
+    reactive_bindings: bindings,
+    composable_instances: &BTreeMap::new(),
+    imported_bindings: &imported_bindings,
+    ambient_call_handles: &BTreeMap::new(),
+    sfc_source: module.span_origin(),
+    script_offset: module.source_offset,
+    force_outside_tracking: false,
+    index: &index,
+    ir: &ir,
+  }))
+}
+
 fn evaluation_gap_spans(
   gaps: Vec<(oxc_span::Span, TrackingEvaluationGapKind)>,
   source: &str,

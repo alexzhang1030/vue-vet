@@ -627,3 +627,95 @@ const label = computed(() => gate.value + 1 > 0 ? metric.value : 0)
     "{diff}"
   );
 }
+
+#[test]
+fn scope_before_attributes_direct_import_and_abstains_on_mutation() {
+  let caller = "<script setup>\nimport { computed } from 'vue'\nimport { readFrame as getFrame } from './metrics'\nconst label = computed(() => getFrame())\n</script>";
+  let helper = "import { reactive } from 'vue'\nconst stats = reactive({ status: 'ready', samples: 180, frameP95: 16 })\nexport function readFrame() {\n const status = stats.status\n const samples = stats.samples\n if (status === 'ready' && samples >= 120) return stats.frameP95\n return 0\n}\n";
+  let changed = helper.replace(">= 120", ">= 240");
+  let before = TempProject::new("scope-direct-before", caller);
+  let after = TempProject::new("scope-direct-after", caller);
+  let _base = before.write_source("metrics.ts", helper);
+  let _head = after.write_source("metrics.ts", &changed);
+  let diff = scope_diff_json(&before, &after);
+  assert_eq!(
+    diff.pointer("/imported_helper/caller_module_id").and_then(Value::as_str),
+    Some("App.vue"),
+    "{diff}"
+  );
+  assert_eq!(
+    diff.pointer("/imported_helper/definition_module_id").and_then(Value::as_str),
+    Some("metrics.ts"),
+    "{diff}"
+  );
+  for (path, position) in [
+    ("before_call", caller.find("getFrame()")),
+    ("after_definition", helper.find("function readFrame")),
+    ("changes/0/after/0/span", changed.find("stats.frameP95")),
+  ] {
+    assert_eq!(
+      diff.pointer(&format!("/imported_helper/{path}/offset")).and_then(Value::as_u64),
+      position.map(|offset| offset as u64),
+      "{diff}"
+    );
+  }
+  for (side, value) in [("before", "120"), ("after", "240")] {
+    let expected = format!("stats.status === \"ready\" && stats.samples >= {value} is true");
+    assert_eq!(
+      diff.pointer(&format!("/imported_helper/changes/0/{side}_condition")).and_then(Value::as_str),
+      Some(expected.as_str()),
+      "{diff}"
+    );
+  }
+  let output = run(&[
+    &after.root().to_string_lossy(),
+    "--scope-before",
+    &before.root().to_string_lossy(),
+    "--explain-scope",
+    "App.vue:label",
+    "--no-cache",
+  ]);
+  let text = String::from_utf8_lossy(&output.stdout);
+  assert!(
+    output.status.success()
+      && text.contains("getFrame() at App.vue:")
+      && text.contains("definition at metrics.ts:"),
+    "{text}"
+  );
+
+  let renamed = TempProject::new(
+    "scope-direct-different-target",
+    &caller.replace("./metrics", "./another-metrics"),
+  );
+  let _other = renamed.write_source("another-metrics.ts", &changed);
+  let diff = scope_diff_json(&before, &renamed);
+  assert!(diff.pointer("/imported_helper").is_none(), "{diff}");
+
+  let without = TempProject::new("scope-direct-read-removed", caller);
+  let _def = without.write_source("metrics.ts", &helper.replace("stats.frameP95", "16"));
+  let diff = scope_diff_json(&before, &without);
+  assert_eq!(
+    diff.pointer("/imported_helper/changes/0/change").and_then(Value::as_str),
+    Some("tracking_evidence_removed"),
+    "{diff}"
+  );
+
+  for (other_caller, other_helper) in [
+    (caller.to_owned(), format!("// shifted\n{}", helper.replace(">= 120", ">= (1.2e2)"))),
+    (caller.to_owned(), format!("{changed}\nreadFrame = function () {{ return 42 }}\n")),
+    (caller.replace("() => getFrame()", "(getFrame) => getFrame()"), changed.clone()),
+    (caller.replace("() => getFrame()", "() => true ? getFrame() : 0"), changed.clone()),
+    (
+      caller.to_owned(),
+      String::from("import { reactive } from 'vue'; export { readFrame } from './more'; namespace decoy { const stats = reactive({ status: 'ready', samples: 180, frameP95: 16 }); export function readFrame() { const status = stats.status; const samples = stats.samples; if (status === 'ready' && samples >= 240) return stats.frameP95; return 0 } }"),
+    ),
+    (caller.to_owned(), "export { readFrame } from './more'".into()),
+    (caller.to_owned(), "import { readFrame as forward } from './more'; export function readFrame() { return forward() }".into()),
+  ] {
+    let other = TempProject::new("scope-direct-unknown", &other_caller);
+    let _def = other.write_source("metrics.ts", &other_helper);
+    let _potential_target = other.write_source("more.ts", &changed);
+    let diff = scope_diff_json(&before, &other);
+    assert!(diff.pointer("/imported_helper").is_none(), "{diff}");
+  }
+}

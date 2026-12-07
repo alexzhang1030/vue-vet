@@ -15,12 +15,13 @@ pub use explain::{
 pub use prop_flow::{PropFlowSite, attach_stale_prop_flows, join_prop_flows};
 pub use trace::{
   ComposableShape, DEEP_WATCH_PROPERTY, ModuleLink, ModuleReactivity, ModuleSource, ModuleSummary,
-  ModuleTraceState, NamedApiBag, TraceConfig, TraceModulesError, TraceModulesOptions,
-  TraceModulesReport, TraceModulesStats, TracerPlugin, ValueBag, ValueBagEntry,
-  flatten_named_api_bags, is_named_api_bag_callee, merge_declaration_implementation_summary,
-  named_api_bag, prepare_standalone_module_source, scoped_conditions, trace_modules,
-  trace_modules_incremental_from_arcs, trace_modules_incremental_from_refs,
-  trace_modules_incremental_with_options, trace_modules_with_options,
+  ModuleTraceState, NamedApiBag, ScopedEvidence, ScopedHelper, TraceConfig, TraceModulesError,
+  TraceModulesOptions, TraceModulesReport, TraceModulesStats, TracerPlugin, ValueBag,
+  ValueBagEntry, explain_scoped_helper, flatten_named_api_bags, is_named_api_bag_callee,
+  merge_declaration_implementation_summary, named_api_bag, prepare_standalone_module_source,
+  scoped_conditions, scoped_evidence, trace_modules, trace_modules_incremental_from_arcs,
+  trace_modules_incremental_from_refs, trace_modules_incremental_with_options,
+  trace_modules_with_options,
 };
 
 /// Oxc `Semantic` / AST / `Span` / `NodeId` entry points and helpers.
