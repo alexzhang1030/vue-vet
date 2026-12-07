@@ -24,6 +24,9 @@ pub struct ModuleTraceState {
   pub(super) entries: BTreeMap<ModuleId, CachedModuleTrace>,
   /// Last export/provide/seed fixed-point inputs and outputs.
   pub(super) linking: Option<CachedLinkingSnapshot>,
+  /// Exactly the same module ids and linking surfaces as the archived summaries.
+  /// Cleared before changing the entries or archive; only restored after validation.
+  pub(super) entries_match_linking: bool,
 }
 
 impl ModuleTraceState {
@@ -42,6 +45,15 @@ impl ModuleTraceState {
   #[must_use]
   pub fn cached_reactivity(&self, id: &ModuleId) -> Option<&ModuleReactivity> {
     self.entries.get(id).map(|entry| &entry.reactivity)
+  }
+
+  pub(super) fn refresh_entries_match_linking(&mut self) {
+    self.entries_match_linking = self.linking.as_ref().is_some_and(|cached| {
+      self.entries.len() == cached.summaries.len()
+        && self.entries.iter().zip(&cached.summaries).all(|((id, entry), (prev_id, prev))| {
+          id == prev_id && linking_surface_eq(&entry.summary, prev)
+        })
+    });
   }
 
   /// Cached module ids in deterministic map order.
@@ -164,6 +176,7 @@ pub(super) fn linking_live_surfaces_match(
         seen += 1;
       }
     }
+    LiveScope::Retain { drop } if drop.is_empty() && state.entries_match_linking => return true,
     LiveScope::Retain { drop } => {
       // The dirty entries were compared above. Both remaining maps are in
       // module-id order, so compare them in one pass instead of performing

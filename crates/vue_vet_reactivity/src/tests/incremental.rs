@@ -863,6 +863,39 @@ fn retained_sparse_edits_preserve_reuse_counts_and_invalidate_changed_membership
 }
 
 #[test]
+fn retained_linking_revalidates_after_a_failed_input_evicts_its_cached_entry() {
+  let source = |id: &str, script| ModuleSource::standalone(id, script, "ts", ScriptKind::Script);
+  let left = source("left.ts", "export const left = 1;");
+  let right = source("right.ts", "export const right = 1;");
+  let options = retain_options();
+  let mut state = ModuleTraceState::default();
+  let initial = trace_modules_incremental_with_options(&[left, right], &[], &options, &mut state);
+  assert!(initial.issues.is_empty());
+
+  // A failed phase-one input was absent from the comparison, so the old
+  // linking snapshot may still be in use even after its final entry is gone.
+  let invalid = source("right.ts", "const = ;");
+  let bad = trace_modules_incremental_with_options(&[invalid], &[], &options, &mut state);
+  assert_eq!(bad.stats.phase_one_failed, 1);
+  assert!(!bad.stats.export_resolve_ran);
+  assert_eq!(state.cached_module_ids().count(), 1);
+
+  // There is no explicit drop in the next pass. The stale archived member
+  // must still force a linking miss even though the edited surface matches.
+  let left_edit = source("left.ts", "export const left = 2;");
+  let repaired = trace_modules_incremental_with_options(&[left_edit], &[], &options, &mut state);
+  assert!(repaired.issues.is_empty());
+  assert!(repaired.stats.export_resolve_ran);
+  assert_eq!(state.cached_module_ids().count(), 1);
+
+  let next = source("left.ts", "export const left = 3;");
+  let reused = trace_modules_incremental_with_options(&[next], &[], &options, &mut state);
+  assert!(reused.issues.is_empty());
+  assert!(!reused.stats.export_resolve_ran);
+  assert_eq!(reused.stats.cached_modules_merged, 0);
+}
+
+#[test]
 fn sparse_silent_count_excludes_newly_emitted_cached_consumers() {
   // The dirty set is small but the producer's export changes the consumer
   // plan. That emitted consumer must not also be counted as silently reused.

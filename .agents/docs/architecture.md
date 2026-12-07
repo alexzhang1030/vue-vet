@@ -87,8 +87,10 @@ vue-vet CLI
   snapshot, per-file facts, raw file diagnostics, structural edge partitions,
   module seed plans/final graphs, and the reverse dependency index. After a
   warm persist scan the tracer receives a source-dirty subset of
-  `Arc<ModuleSource>` plus `retain_cached_modules`; linking compares live
-  surfaces in place and merges cached summaries only on a miss. Layers read
+  `Arc<ModuleSource>` plus `retain_cached_modules`; when the retained entries
+  were verified against the linking archive and nothing was dropped, only
+  dirty surfaces need comparison. Revalidate membership and surfaces after
+  cold or invalidating passes; merge cached summaries only on a miss. Layers read
   `ModuleTraceState` and store `Arc<[Arc<ModuleReactivity>]>`;
   `LayeredInputKey.modules` is sorted by `ModuleId` so a leaf rebuild probes
   with binary search. Default CLI reports use count-only reactivity stats;

@@ -26,9 +26,9 @@ use super::{
 };
 pub use cache::ModuleTraceState;
 use cache::{
-  CachedLinkingSnapshot, CachedModuleTrace, count_cached_silent, linking_live_surfaces_match,
-  live_scope, merge_cached_live_modules, persist_subset, retain_live_entries, sorted_dedup_links,
-  subset_cache_emit,
+  CachedLinkingSnapshot, CachedModuleTrace, LiveScope, count_cached_silent,
+  linking_live_surfaces_match, live_scope, merge_cached_live_modules, persist_subset,
+  retain_live_entries, sorted_dedup_links, subset_cache_emit,
 };
 use schedule::{
   IncrementalInputs, WorkSource, build_fresh_seed_work, build_persistent_seed_work,
@@ -254,6 +254,7 @@ fn run_incremental_trace(
   if unique.is_empty() && !subset_cache_emit(options, state) {
     state.entries.clear();
     state.linking = None;
+    state.entries_match_linking = false;
     return report;
   }
 
@@ -311,8 +312,19 @@ fn trace_modules_incremental_in_current_pool(
       linking_live_surfaces_match(&owned_links, &facts_by_id, scope, state, cached)
     });
 
-  // Linking-cache hit: compare surfaces against `state.entries`. Do not copy
-  // the live universe into `facts_by_id` / `local_graphs` just to check.
+  // Only a retained hit with no drops or failed input can preserve the
+  // previously verified membership. Every successful input already matched
+  // its archived linking surface, so replacing its graph can't break it.
+  let preserve_match = linking_hit
+    && state.entries_match_linking
+    && matches!(scope, LiveScope::Retain { drop } if drop.is_empty())
+    && report.stats.phase_one_failed == 0;
+  if options.persist_linking_cache {
+    state.entries_match_linking = false;
+  }
+
+  // Linking-cache hit: do not copy the live universe into `facts_by_id` /
+  // `local_graphs` just to check.
   if persist_subset(options) && !linking_hit {
     report.stats.cached_modules_merged =
       merge_cached_live_modules(scope, state, &mut facts_by_id, &mut local_graphs);
@@ -459,6 +471,11 @@ fn trace_modules_incremental_in_current_pool(
         provide_index: archive.provide_index,
         plans: Arc::new(plans),
       });
+    }
+    if preserve_match {
+      state.entries_match_linking = true;
+    } else {
+      state.refresh_entries_match_linking();
     }
   }
   report.modules.sort_by(|left, right| left.id.cmp(&right.id));
