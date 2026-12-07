@@ -557,7 +557,13 @@ Vue `reactive` import over a small primitive record and used only as the
 helper argument. The function must take one plain parameter and read only
 known static fields of it. Spreads, defaults, destructuring, unknown or
 opaque types, object accessors, mutation, and escaping aliases are not
-followed. Renaming only the helper parameter does not change evidence;
+followed. For Vue SFCs, the committed facts must also show one script and
+no binding escape through a plain inline template. A template rendering only
+the computed result is supported. If a warm cache has no file facts, the
+comparison rebuilds them only from its immutable source snapshot. Missing
+or incomplete proof, external templates, a second script, and opaque
+template expressions are not followed. Renaming
+only the helper parameter does not change evidence;
 normalized paths use the caller binding (for example, `stats.samples`).
 Optional `imported_helper.argument` records that binding and each checkout's
 caller declaration/use and definition parameter/name. Parameter spans are

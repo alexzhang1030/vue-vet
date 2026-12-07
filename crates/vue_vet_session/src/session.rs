@@ -521,19 +521,29 @@ impl ProjectSession {
     let (Some(snapshot), Some(analysis)) = (&core.inputs.snapshot, &core.last_snapshot) else {
       return Default::default();
     };
-    let (snapshot, graph) = (Arc::clone(snapshot), Arc::clone(&analysis.graph));
+    let (snapshot, graph, committed) =
+      (Arc::clone(snapshot), Arc::clone(&analysis.graph), Arc::clone(&core.committed));
     drop(core);
     let Some(module) = scope_module(&snapshot, &scope.module_id) else {
       return Default::default();
     };
-    let bindings = graph
-      .module_reactivity
-      .iter()
-      .find(|entry| entry.id.as_str() == scope.module_id)
-      .map_or(&[][..], |entry| entry.graph.bindings.as_slice());
+    let caller_graph =
+      graph.module_reactivity.iter().find(|entry| entry.id.as_str() == scope.module_id);
+    let bindings = caller_graph.map_or(&[][..], |entry| entry.graph.bindings.as_slice());
     let evidence = vue_vet_reactivity::scoped_evidence_with_bindings(&module, scope, bindings);
     let helper = evidence.import.and_then(|call| {
       let source_file = scope.module_id.strip_suffix("#script").unwrap_or(&scope.module_id);
+      if let Some(argument) = call.argument.as_deref() {
+        if caller_graph?.graph.template_reads.iter().any(|read| read.binding == argument.binding) {
+          return None;
+        }
+        let input = snapshot.sources.iter().find(|input| input.file_id.as_str() == source_file)?;
+        if matches!(input.kind, crate::discovery::SourceKind::Vue)
+          && !committed.proves_sfc_argument_local(input, &argument.binding)
+        {
+          return None;
+        }
+      }
       let mut targets = graph.edges.iter().filter_map(|edge| {
         if edge.kind == vue_vet_project::EdgeKind::Import
           && edge.from.strip_prefix("file:") == Some(source_file)

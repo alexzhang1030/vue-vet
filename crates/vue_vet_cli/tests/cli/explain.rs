@@ -720,10 +720,13 @@ fn scope_before_attributes_direct_import_and_abstains_on_mutation() {
   }
 }
 
+const STABLE_ARGUMENT_CALLER: &str = "<script setup>\nimport { computed, reactive } from 'vue'\nimport { readFrame as getFrame } from './metrics'\nconst stats = reactive({ status: 'ready', samples: 180, frameP95: 16 })\nconst label = computed(() => getFrame(stats))\n</script>";
+const STABLE_ARGUMENT_HELPER: &str = "export function readFrame(input) {\n const status = input.status\n const samples = input.samples\n if (status === 'ready' && samples >= 120) return input.frameP95\n return 0\n}";
+
 #[test]
 fn scope_before_maps_one_stable_reactive_argument_to_the_caller() {
-  let caller = "<script setup>\nimport { computed, reactive } from 'vue'\nimport { readFrame as getFrame } from './metrics'\nconst stats = reactive({ status: 'ready', samples: 180, frameP95: 16 })\nconst label = computed(() => getFrame(stats))\n</script>";
-  let helper = "export function readFrame(input) {\n const status = input.status\n const samples = input.samples\n if (status === 'ready' && samples >= 120) return input.frameP95\n return 0\n}";
+  let caller = STABLE_ARGUMENT_CALLER;
+  let helper = STABLE_ARGUMENT_HELPER;
   let changed = helper.replace("input", "sampleState").replace(">= 120", ">= 240");
   let before = TempProject::new("scope-argument-base", caller);
   let after = TempProject::new("scope-argument-head", caller);
@@ -760,7 +763,21 @@ fn scope_before_maps_one_stable_reactive_argument_to_the_caller() {
       "{diff}"
     );
   }
+  let safe_template = TempProject::new(
+    "scope-argument-template-computed-only",
+    &format!("{caller}\n<template><span>{{{{ label }}}}</span></template>"),
+  );
+  let _safe_definition = safe_template.write_source("metrics.ts", &changed);
+  let diff = scope_diff_json(&before, &safe_template);
+  assert!(diff.pointer("/imported_helper/argument").is_some(), "{diff}");
+
   for (other_caller, other_helper) in [
+    (format!("{caller}\n<template><Child :model=\"stats\" /></template>"), changed.clone()),
+    (format!("{caller}\n<template><Child :stats /></template>"), changed.clone()),
+    (format!("{caller}\n<template src=\"./template.html\"></template>"), changed.clone()),
+    (format!("{caller}\n<template><Child v-on:click=\"f()\" /></template>"), changed.clone()),
+    (format!("{caller}\n<style>.x {{ color: v-bind('send(stats)') }}</style>"), changed.clone()),
+    (format!("{caller}\n<script>const independent = stats</script>"), changed.clone()),
     (caller.to_owned(), format!("// moved\n{}", helper.replace("input", "sampleState"))),
     (caller.replace("getFrame(stats)", "getFrame({ ...stats })"), changed.clone()),
     (caller.replace("getFrame(stats)", "getFrame(...[stats])"), changed.clone()),
@@ -793,5 +810,55 @@ fn scope_before_maps_one_stable_reactive_argument_to_the_caller() {
     let _def = unknown.write_source("metrics.ts", &other_helper);
     let diff = scope_diff_json(&before, &unknown);
     assert!(diff.pointer("/imported_helper").is_none(), "{diff}");
+  }
+}
+
+#[test]
+fn scope_before_warm_cache_preserves_sfc_argument_abstention() {
+  let caller = STABLE_ARGUMENT_CALLER;
+  let helper = STABLE_ARGUMENT_HELPER;
+  let changed = helper.replace(">= 120", ">= 240");
+  let before = TempProject::new("scope-argument-cache-base", caller);
+  let _base = before.write_source("metrics.ts", helper);
+  let cache = TempProject::new("scope-argument-cache", "");
+  for (markup, expected) in [
+    ("<span>{{ label }}</span>", true),
+    ("<Child :model=\"stats\" />", false),
+    ("<Child @click=\"handle(); handleAgain()\" />", false),
+  ] {
+    let after = TempProject::new(
+      "scope-argument-cache-head",
+      &format!("{caller}\n<template>{markup}</template>"),
+    );
+    let _head = after.write_source("metrics.ts", &changed);
+    let run_cached = || {
+      run(&[
+        &after.root().to_string_lossy(),
+        "--scope-before",
+        &before.root().to_string_lossy(),
+        "--explain-scope",
+        "App.vue:label",
+        "--cache-dir",
+        &cache.root().to_string_lossy(),
+        "--cache-stats",
+        "--format",
+        "json",
+      ])
+    };
+    let cold = run_cached();
+    let warm = run_cached();
+    assert!(cold.status.success() && warm.status.success(), "{markup}");
+    assert_eq!(cold.stdout, warm.stdout, "{markup}");
+    let errors = String::from_utf8_lossy(&warm.stderr);
+    assert!(
+      errors.contains("vue-vet cache: hit") && errors.contains("base cache: hit"),
+      "{errors}"
+    );
+    let diff = serde_json::from_slice::<Value>(&warm.stdout);
+    assert_eq!(
+      diff.as_ref().is_ok_and(|diff| diff.pointer("/imported_helper/argument").is_some()),
+      expected,
+      "{diff:?}"
+    );
   }
 }

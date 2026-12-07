@@ -140,11 +140,64 @@ impl AnalysisState {
     !self.files.is_empty()
   }
 
+  /// Use committed SFC facts, or recover them from the same immutable input
+  /// on a warm disk-cache hit. This is only for explicit scoped comparison.
+  #[cold]
+  pub(crate) fn proves_sfc_argument_local(
+    &self,
+    input: &crate::discovery::SourceInput,
+    binding: &str,
+  ) -> bool {
+    match self.files.get(&input.file_id).map(|candidate| candidate.analyzed.as_ref()) {
+      Some(AnalyzedCandidate::Vue { sfc, .. }) => {
+        proves_sfc_argument_local(sfc, &input.source, binding)
+      }
+      None => vue_vet_vize::analyze_sfc_facts_reusing(input.file_id.as_path(), &input.source, None)
+        .is_ok_and(|sfc| proves_sfc_argument_local(&sfc, &input.source, binding)),
+      Some(AnalyzedCandidate::Script { .. }) => false,
+    }
+  }
+
   /// Work counters from the last committed (or in-progress) scan.
   #[must_use]
   pub const fn last_work(&self) -> ScanWorkCounters {
     self.last_work
   }
+}
+
+#[cold]
+fn proves_sfc_argument_local(sfc: &vue_vet_vize::AnalyzedSfc, source: &str, binding: &str) -> bool {
+  if sfc.facts.script.blocks.len() != 1 || sfc.ordinary_module_source.is_some() {
+    return false;
+  }
+  let Some(script) = sfc.revisions.script_setup.as_ref().or(sfc.revisions.script.as_ref()) else {
+    return false;
+  };
+  let (Some(prefix), Some(suffix)) = (source.get(..script.start), source.get(script.end..)) else {
+    return false;
+  };
+  // Backstop shorthand and escaped references in other SFC blocks (including
+  // CSS v-bind) even when the normal read join did not emit a fact.
+  for raw in [prefix, suffix] {
+    if raw.contains(binding) || raw.bytes().any(|byte| matches!(byte, b'\\' | b'&')) {
+      return false;
+    }
+  }
+  let template = &sfc.facts.template;
+  if sfc.revisions.template.is_some() {
+    let Some(open) = template.open_span else { return false };
+    // External, preprocessed or otherwise opaque templates cannot prove scope.
+    if source.get(open.offset..open.offset.saturating_add(open.length)) != Some("<template>") {
+      return false;
+    }
+  }
+  template.expressions.iter().all(|expression| {
+    let text = expression.expression.trim();
+    expression.identifiers.as_ref().is_some_and(|names| {
+      names.iter().all(|name| name != binding)
+        && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
+    })
+  })
 }
 
 pub struct ScanResult {
