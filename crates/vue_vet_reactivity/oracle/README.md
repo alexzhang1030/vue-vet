@@ -223,3 +223,7 @@ oracle package (`createRequire` on this directory's `package.json`). Both
 compilers are pinned at **3.5.40** — do not loosen. The host is
 `createRenderer` (no DOM package); it proves vnode patch and ref
 capability, not layout/focus/selection.
+
+`exceptional-guards.mjs` pairs real Vue `onTrack` observations for both
+boolean outcomes of explicit returns/throws and each try/catch/finally region.
+It keeps the distinction between a skipped read and a thrown computed evaluation.

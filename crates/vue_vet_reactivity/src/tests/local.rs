@@ -2204,3 +2204,59 @@ fn implicit_execution_gaps_are_source_located_and_respect_scope_boundaries() {
       .all(|scope| scope.evaluation_gaps.is_empty())
   );
 }
+
+#[test]
+fn exceptional_early_exits_only_guard_reads_they_can_bypass() {
+  for (name, code, guarded) in [
+    ("handled", "try { if (gate.value) throw 0; } catch {} metric.value;", false),
+    ("later in try", "try { if (gate.value) throw 0; metric.value; } catch {}", true),
+    ("return outside catch", "try { if (gate.value) return; } catch {} metric.value;", true),
+    ("escaping", "try { if (gate.value) throw 0; } catch { throw 1; } metric.value;", true),
+    ("catch returns", "try { if (gate.value) throw 0; } catch { return; } metric.value;", true),
+    (
+      "caught after rethrow",
+      "try { try { if (gate.value) throw 0; } catch { throw 1; } } catch {} metric.value;",
+      false,
+    ),
+    ("finally after return", "try { if (gate.value) return; } finally { metric.value; }", false),
+    ("finally after throw", "try { if (gate.value) throw 0; } finally { metric.value; }", false),
+    (
+      "after a fall-through finally",
+      "try { if (gate.value) return; } finally { void 0; } metric.value;",
+      true,
+    ),
+    ("later in catch", "try { throw 0; } catch { if (gate.value) return; metric.value; }", true),
+    ("later in finally", "try { void 0; } finally { if (gate.value) return; metric.value; }", true),
+    (
+      "read after exception recovered by finally's enclosing label",
+      "done: { try { if (gate.value) throw 0; } finally { break done; } } metric.value;",
+      false,
+    ),
+  ] {
+    let source = format!(
+      "import {{ ref, watchEffect }} from 'vue'; const gate = ref(false); const metric = ref(1); watchEffect(() => {{ {code} }});"
+    );
+    let traced = graph(&source);
+    let read = traced
+      .effects
+      .first()
+      .into_iter()
+      .flat_map(|effect| &effect.reads)
+      .find(|read| read.binding == "metric");
+    let expected_kind =
+      if guarded { ReactiveReadKind::Conditional } else { ReactiveReadKind::Unconditional };
+    assert_eq!(read.map(|r| r.kind), Some(expected_kind), "{name}");
+    assert_eq!(read.map(|r| r.span.offset), source.find("metric.value"), "{name}");
+    let guards = read
+      .into_iter()
+      .flat_map(|read| &read.guards)
+      .map(|guard| (guard.binding.as_str(), guard.role, Some(guard.span.offset)))
+      .collect::<Vec<_>>();
+    let expected = if guarded {
+      vec![("gate", ReactiveGuardRole::EarlyExit, source.find("gate.value"))]
+    } else {
+      Vec::new()
+    };
+    assert_eq!(guards, expected, "{name}");
+  }
+}

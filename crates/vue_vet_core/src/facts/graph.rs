@@ -441,7 +441,7 @@ pub struct ReactivityEffectFact {
 /// control-flow guard can classify a read as conditional without a reactive guard.
 /// Direct same-body constant snapshots preserve their original guard-read spans.
 /// v43: tracking scopes retain implicit-execution gaps and source locations.
-pub const REACTIVITY_GRAPH_VERSION: u32 = 43;
+pub const REACTIVITY_GRAPH_VERSION: u32 = 44;
 
 const fn default_reactivity_graph_version() -> u32 {
   1

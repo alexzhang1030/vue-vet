@@ -6,7 +6,7 @@ use oxc_ast::{
   AstKind,
   ast::{
     Argument, BindingPattern, Expression, FunctionBody, IdentifierReference, Statement,
-    VariableDeclarationKind,
+    TryStatement, VariableDeclarationKind,
   },
 };
 use oxc_semantic::{NodeId, Semantic};
@@ -489,14 +489,39 @@ fn guard_snapshot_read(
   (!member.optional && member.object.get_identifier_reference().is_some()).then_some(member.span)
 }
 
-fn is_early_return(statement: &Statement<'_>) -> bool {
+/// Which explicit completions can bypass the target from this lexical region.
+#[derive(Clone, Copy)]
+struct ExitPath {
+  returns: bool,
+  throws: bool,
+}
+
+impl ExitPath {
+  const BOTH: Self = Self { returns: true, throws: true };
+}
+
+#[derive(Clone, Copy)]
+enum AbruptExit {
+  Return,
+  Throw,
+}
+
+fn single_exit(statement: &Statement<'_>) -> Option<AbruptExit> {
   match statement {
-    Statement::ReturnStatement(_) | Statement::ThrowStatement(_) => true,
+    Statement::ReturnStatement(_) => Some(AbruptExit::Return),
+    Statement::ThrowStatement(_) => Some(AbruptExit::Throw),
     Statement::BlockStatement(block) => match block.body.as_slice() {
-      [only] => is_early_return(only),
-      _ => false,
+      [only] => single_exit(only),
+      _ => None,
     },
-    _ => false,
+    _ => None,
+  }
+}
+
+const fn exits_before_read(path: ExitPath, exit: AbruptExit) -> bool {
+  match exit {
+    AbruptExit::Return => path.returns,
+    AbruptExit::Throw => path.throws,
   }
 }
 
@@ -506,6 +531,7 @@ fn collect_prefix_early_exits(
   read_start: u32,
   reads: &[RawReactiveRead],
   guards: &mut PathGuards,
+  exits: ExitPath,
 ) {
   for statement in statements {
     if statement.span().start >= read_start {
@@ -517,24 +543,80 @@ fn collect_prefix_early_exits(
       Statement::IfStatement(guard)
         if guard.span.end <= read_start
           && guard.alternate.is_none()
-          && is_early_return(&guard.consequent) =>
+          && single_exit(&guard.consequent).is_some_and(|exit| exits_before_read(exits, exit)) =>
       {
         push_guard_reads(semantic, guards, reads, &guard.test, ReactiveGuardRole::EarlyExit);
       }
       Statement::BlockStatement(block) => {
-        collect_prefix_early_exits(semantic, &block.body, read_start, reads, guards);
+        collect_prefix_early_exits(semantic, &block.body, read_start, reads, guards, exits);
       }
-      Statement::TryStatement(try_statement) => {
-        collect_prefix_early_exits(semantic, &try_statement.block.body, read_start, reads, guards);
-        if let Some(handler) = &try_statement.handler {
-          collect_prefix_early_exits(semantic, &handler.body.body, read_start, reads, guards);
-        }
-        if let Some(finalizer) = &try_statement.finalizer {
-          collect_prefix_early_exits(semantic, &finalizer.body, read_start, reads, guards);
-        }
+      Statement::TryStatement(stmt) => {
+        collect_try_prefix(semantic, stmt, read_start, reads, guards, exits);
       }
       _ => {}
     }
+  }
+}
+
+fn collect_try_prefix(
+  semantic: &Semantic<'_>,
+  stmt: &TryStatement<'_>,
+  read_start: u32,
+  reads: &[RawReactiveRead],
+  guards: &mut PathGuards,
+  exits: ExitPath,
+) {
+  // A local abrupt end skips the rest of the same region. In particular, a
+  // locally caught throw can still bypass a read later in the *try body*.
+  let region = if read_start < stmt.block.span.end {
+    Some(&stmt.block.body)
+  } else if let Some(handler) = &stmt.handler
+    && read_start < handler.span.end
+  {
+    Some(&handler.body.body)
+  } else if let Some(finalizer) = &stmt.finalizer
+    && read_start < finalizer.span.end
+  {
+    Some(&finalizer.body)
+  } else {
+    None
+  };
+  if let Some(region) = region {
+    collect_prefix_early_exits(semantic, region, read_start, reads, guards, ExitPath::BOTH);
+    return;
+  }
+
+  if let Some(finalizer) = &stmt.finalizer {
+    collect_prefix_early_exits(semantic, &finalizer.body, read_start, reads, guards, exits);
+    // A finalizer runs even after a return/throw and can replace that
+    // completion (including via a labeled break). Only carry an earlier
+    // completion through finalizers in this explicit fall-through subset.
+    if !finalizer.body.iter().all(no_explicit_transfer) {
+      return;
+    }
+  }
+
+  let throws = match &stmt.handler {
+    None => exits.throws,
+    Some(handler) => match handler.body.body.as_slice() {
+      [only] => single_exit(only).is_some_and(|exit| exits_before_read(exits, exit)),
+      _ => false,
+    },
+  };
+  let body_exits = ExitPath { returns: exits.returns, throws };
+  collect_prefix_early_exits(semantic, &stmt.block.body, read_start, reads, guards, body_exits);
+  if let Some(handler) = &stmt.handler {
+    collect_prefix_early_exits(semantic, &handler.body.body, read_start, reads, guards, exits);
+  }
+}
+
+fn no_explicit_transfer(statement: &Statement<'_>) -> bool {
+  match statement {
+    Statement::ExpressionStatement(_)
+    | Statement::EmptyStatement(_)
+    | Statement::VariableDeclaration(_) => true,
+    Statement::BlockStatement(block) => block.body.iter().all(no_explicit_transfer),
+    _ => false,
   }
 }
 
@@ -548,7 +630,14 @@ fn path_guards(
   let mut guards = PathGuards::default();
 
   if let Some(body) = body {
-    collect_prefix_early_exits(semantic, &body.statements, read.span.start, reads, &mut guards);
+    collect_prefix_early_exits(
+      semantic,
+      &body.statements,
+      read.span.start,
+      reads,
+      &mut guards,
+      ExitPath::BOTH,
+    );
   }
 
   for ancestor_id in semantic.nodes().ancestor_ids(read.node_id) {

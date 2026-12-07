@@ -446,3 +446,32 @@ fn scope_before_refuses_to_pair_ambiguous_matches() {
   assert_eq!(output.status.code(), Some(2));
   assert!(String::from_utf8_lossy(&output.stderr).contains("one matching scope"));
 }
+
+#[test]
+fn scope_before_detects_escaping_throw_but_not_a_caught_throw_guard() {
+  let recovered = r"<script setup>
+import { computed, ref } from 'vue'
+const gate = ref(false)
+const metric = ref(1)
+const label = computed(() => {
+  try { if (gate.value) throw 0 } catch {}
+  return metric.value
+})
+</script>";
+  let before = TempProject::new("scope-catching", recovered);
+  let thrown = recovered.replace("catch {}", "catch { throw 1 }");
+  let after = TempProject::new("scope-rethrowing", &thrown);
+  let diff = scope_diff_json(&before, &after);
+  let val = |path| diff.pointer(path).and_then(Value::as_str);
+  let offset = |path| diff.pointer(path).and_then(Value::as_u64);
+  assert_eq!(val("/changes/0/binding"), Some("metric"));
+  assert_eq!(val("/changes/0/change"), Some("evidence_changed"));
+  assert_eq!(val("/changes/0/before/0/reason"), Some("unconditional"));
+  assert_eq!(val("/changes/0/after/0/reason"), Some("conditional"));
+  assert!(diff.pointer("/changes/0/before/0/guard_evidence").is_none());
+  assert_eq!(val("/changes/0/after/0/guard_evidence/0/role"), Some("early_exit"));
+  assert_eq!(
+    offset("/changes/0/after/0/guard_evidence/0/span/offset"),
+    thrown.find("gate.value").map(|offset| offset as u64)
+  );
+}
