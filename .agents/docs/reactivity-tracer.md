@@ -65,6 +65,16 @@ direct, unconditional await statement do not add these gaps. Do not extend
 this into an all-JS proof; ordinary property getters or other language forms
 can still hide unmodeled work.
 
+## Comparing revisions
+
+The CLI's `--scope-before` compares existing static scope evidence from two
+independent checkouts. Pair one named scope by exact module ID, binding,
+kind and callee. Compare modeled read/guard evidence, not span movement;
+show source spans separately for each side. Incomplete evidence on the
+missing side stays unknown, and generated offset identities do not pair.
+Do not claim runtime reruns, compare guard polarity, or infer rename
+identity from source offsets.
+
 ## What "complete" means
 
 Completeness is coverage of **in-scope** Vue synchronous tracking semantics for

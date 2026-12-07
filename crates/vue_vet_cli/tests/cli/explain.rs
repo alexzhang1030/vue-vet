@@ -323,3 +323,126 @@ fn opaque_constructor_does_not_prove_dependency_absence() {
     "{stdout}"
   );
 }
+
+const SCOPE_DIFF_BASE: &str = r"<script setup>
+import { computed, ref } from 'vue'
+const gate = ref(false)
+const metric = ref(1)
+const removed = ref(2)
+const label = computed(() => {
+  const m = metric.value
+  if (gate.value) return m
+  return m + removed.value
+})
+</script>";
+
+#[expect(clippy::panic, reason = "test explain-scope comparison output")]
+fn scope_diff_json(before: &TempProject, after: &TempProject) -> Value {
+  let output = run(&[
+    &after.root().to_string_lossy(),
+    "--scope-before",
+    &before.root().to_string_lossy(),
+    "--explain-scope",
+    "App.vue:label",
+    "--no-cache",
+    "--format",
+    "json",
+  ]);
+  assert!(
+    output.status.success(),
+    "stdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let Ok(value) = serde_json::from_slice(&output.stdout) else {
+    panic!("invalid scope diff: {}", String::from_utf8_lossy(&output.stdout));
+  };
+  value
+}
+
+#[test]
+fn scope_before_compares_two_checkouts_and_preserves_source_evidence() {
+  let before = TempProject::new("scope-before", SCOPE_DIFF_BASE);
+  let changed = r"<script setup>
+import { computed, ref } from 'vue'
+const gate = ref(false)
+const metric = ref(1)
+const added = ref(3)
+const label = computed(() => {
+  if (gate.value) return metric.value
+  return added.value
+})
+</script>";
+  let after = TempProject::new("scope-after", changed);
+  let diff = scope_diff_json(&before, &after);
+  assert_eq!(diff.get("schema_version").and_then(Value::as_u64), Some(1));
+  assert_eq!(diff.get("module_id").and_then(Value::as_str), Some("App.vue"));
+  assert_eq!(diff.get("binding").and_then(Value::as_str), Some("label"));
+  let text = |path| diff.pointer(path).and_then(Value::as_str);
+  let offset = |path| diff.pointer(path).and_then(Value::as_u64);
+  assert_eq!(text("/changes/0/binding"), Some("added"));
+  assert_eq!(text("/changes/0/change"), Some("tracking_evidence_added"));
+  assert_eq!(text("/changes/1/binding"), Some("metric"));
+  assert_eq!(text("/changes/1/change"), Some("evidence_changed"));
+  assert_eq!(text("/changes/1/before/0/reason"), Some("unconditional"));
+  assert_eq!(
+    offset("/changes/1/before/0/span/offset"),
+    SCOPE_DIFF_BASE.find("metric.value").map(|offset| offset as u64)
+  );
+  assert_eq!(text("/changes/1/after/0/reason"), Some("conditional"));
+  assert_eq!(
+    offset("/changes/1/after/0/span/offset"),
+    changed.find("metric.value").map(|offset| offset as u64)
+  );
+  assert_eq!(
+    offset("/changes/1/after/0/guard_evidence/0/span/offset"),
+    changed.find("gate.value").map(|offset| offset as u64)
+  );
+  assert_eq!(text("/changes/2/binding"), Some("removed"));
+  assert_eq!(text("/changes/2/change"), Some("tracking_evidence_removed"));
+}
+
+#[test]
+fn scope_before_keeps_unknown_separate_and_ignores_offset_only_changes() {
+  let before = TempProject::new("scope-before-known", SCOPE_DIFF_BASE);
+  let moved = TempProject::new(
+    "scope-after-moved",
+    &format!("<!-- 测试 -->\r\n{}", SCOPE_DIFF_BASE.replace('\n', "\r\n")),
+  );
+  let diff = scope_diff_json(&before, &moved);
+  assert_eq!(diff.get("changes"), Some(&serde_json::json!([])));
+  assert_ne!(diff.pointer("/before/span/offset"), diff.pointer("/after/span/offset"));
+
+  let unknown = r#"<script setup lang="ts">
+import { computed, ref } from 'vue'
+const metric = ref(1)
+declare const Box: new () => unknown
+const label = computed(() => {
+  new Box()
+  return metric.value
+})
+</script>"#;
+  let after = TempProject::new("scope-after-unknown", unknown);
+  let diff = scope_diff_json(&before, &after);
+  assert_eq!(diff.pointer("/after/analysis_complete").and_then(Value::as_bool), Some(false));
+  assert_eq!(diff.pointer("/changes/1/binding").and_then(Value::as_str), Some("removed"));
+  assert_eq!(diff.pointer("/changes/1/change").and_then(Value::as_str), Some("unknown"));
+  assert_eq!(diff.pointer("/changes/1/after"), Some(&serde_json::json!([])));
+}
+
+#[test]
+fn scope_before_refuses_to_pair_ambiguous_matches() {
+  let before = TempProject::new("scope-before-ambiguous", SCOPE_DIFF_BASE);
+  let _other = before.write_source("other/App.vue", SCOPE_DIFF_BASE);
+  let after = TempProject::new("scope-after-ambiguous", SCOPE_DIFF_BASE);
+  let output = run(&[
+    &after.root().to_string_lossy(),
+    "--scope-before",
+    &before.root().to_string_lossy(),
+    "--explain-scope",
+    "App.vue:label",
+    "--no-cache",
+  ]);
+  assert_eq!(output.status.code(), Some(2));
+  assert!(String::from_utf8_lossy(&output.stderr).contains("one matching scope"));
+}

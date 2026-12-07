@@ -17,6 +17,7 @@ workspace = true
 [dependencies]
 atomic-write-file.workspace = true
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 vue_vet_cache = { path = "../vue_vet_cache" }
@@ -30,7 +31,6 @@ vue_vet_mcp = { path = "../vue_vet_mcp" }
 ratatui.workspace = true
 
 [dev-dependencies]
-serde.workspace = true
 sha2.workspace = true
 
 [[bin]]
