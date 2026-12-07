@@ -70,6 +70,32 @@ pub fn run_explain_scope(cli: &Cli, query: &str) -> ExitCode {
   if crate::flag_enabled(cli.cache.cache_stats) {
     eprintln!("vue-vet cache: {cache_status}");
   }
+  if let Some(before_path) = &cli.scope_before {
+    if !matches!(cli.format, OutputFormat::Text | OutputFormat::Json) {
+      return operational_failure(cli, "--scope-before supports --format text or json only");
+    }
+    let (before_session, mut before_progress) =
+      match crate::open_session_at(cli, before_path, &selected_groups) {
+        Ok(opened) => opened,
+        Err(error) => return operational_failure(cli, &format!("base scope: {error}")),
+      };
+    let result = before_session.explain_scope(query);
+    before_progress.stop();
+    let (before, before_cache_status) = match result {
+      Ok(result) => result,
+      Err(error) => return operational_failure(cli, &format!("base scope: {error}")),
+    };
+    if crate::flag_enabled(cli.cache.cache_stats) {
+      eprintln!("vue-vet base cache: {before_cache_status}");
+    }
+    return match crate::scope_diff::compare(&before, &explains) {
+      Ok(diff) if matches!(cli.format, OutputFormat::Json) => {
+        print_explain(cli, diff.render_json())
+      }
+      Ok(diff) => print_explain(cli, Ok(diff.render_text())),
+      Err(error) => operational_failure(cli, error),
+    };
+  }
   let output = match cli.format {
     OutputFormat::Text => Ok(render_scope_explains_text(&explains)),
     OutputFormat::Json => render_scope_explains_json(&explains),

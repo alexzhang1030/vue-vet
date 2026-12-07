@@ -22,6 +22,7 @@ mod fixes;
 mod progress;
 mod reactivity_tui;
 mod report;
+mod scope_diff;
 
 use explain::{run_explain, run_explain_scope};
 use fixes::{FixMode, FixOutcome, execute_safe_edits};
@@ -173,6 +174,15 @@ struct Cli {
     help = "Scan and explain tracking scope deps (binding, file:binding, @offset start-or-covering), then exit"
   )]
   explain_scope: Option<String>,
+
+  #[arg(
+    long,
+    value_name = "BASE_PATH",
+    requires = "explain_scope",
+    conflicts_with_all = ["lsp", "mcp", "diff", "print_config", "print_graph", "print_reactivity", "reactivity_tui"],
+    help = "Compare one named tracking scope against the same scope in a base checkout"
+  )]
+  scope_before: Option<PathBuf>,
 
   #[arg(
     long,
@@ -548,8 +558,16 @@ pub(crate) fn open_session(
   cli: &Cli,
   selected_groups: &[RuleGroupId],
 ) -> Result<(ProjectSession, ProgressController), String> {
+  open_session_at(cli, &cli.path, selected_groups)
+}
+
+fn open_session_at(
+  cli: &Cli,
+  path: &std::path::Path,
+  selected_groups: &[RuleGroupId],
+) -> Result<(ProjectSession, ProgressController), String> {
   let mut session = ProjectSession::open(SessionOptions {
-    root: cli.path.clone(),
+    root: path.to_path_buf(),
     config_path: cli.config.clone(),
     cache_dir: cli.cache.cache_dir.clone(),
     no_cache: flag_enabled(cli.cache.no_cache) || cli.fix.mode().is_some(),
