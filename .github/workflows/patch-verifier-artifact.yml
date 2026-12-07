@@ -8,6 +8,7 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - '.github/workflows/patch-verifier-artifact.yml'
+      - '.github/actions/verify-reactivity-patch/**'
       - 'scripts/smoke-patch-verifier-artifact.py'
       - 'docs/patch-verifier-ci.md'
   push:
@@ -18,6 +19,7 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - '.github/workflows/patch-verifier-artifact.yml'
+      - '.github/actions/verify-reactivity-patch/**'
       - 'scripts/smoke-patch-verifier-artifact.py'
       - 'docs/patch-verifier-ci.md'
 
@@ -83,7 +85,7 @@ jobs:
   consumer:
     name: Smoke downloaded verifier without Cargo
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     needs: build
     permissions:
       contents: read
@@ -94,13 +96,97 @@ jobs:
           ref: ${{ needs.build.outputs.revision }}
           persist-credentials: false
           sparse-checkout: |
-            docs/patch-verifier-ci.md
+            .github/actions/verify-reactivity-patch
             scripts/smoke-patch-verifier-artifact.py
           sparse-checkout-cone-mode: false
-      - name: Test the documented consumer
+      - name: Test the standalone consumer and action driver without Cargo
         env:
           VUE_VET_REVISION: ${{ needs.build.outputs.revision }}
           VUE_VET_ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
           VUE_VET_ZIP_SHA256: ${{ needs.build.outputs.zip-sha256 }}
           VUE_VET_ACTIONS_TOKEN: ${{ github.token }}
         run: python3 scripts/smoke-patch-verifier-artifact.py
+      - name: Set up real Git worktrees for the action
+        id: cases
+        run: python3 scripts/smoke-patch-verifier-artifact.py --prepare-action-cases
+      - name: Run the actual composite action (unchanged)
+        id: unchanged
+        uses: ./.github/actions/verify-reactivity-patch
+        with:
+          base: ${{ steps.cases.outputs.base }}
+          head: ${{ steps.cases.outputs.live }}
+          artifact-id: ${{ needs.build.outputs.artifact-id }}
+          producer-revision: ${{ needs.build.outputs.revision }}
+          zip-sha256: ${{ needs.build.outputs.zip-sha256 }}
+          actions-token: ${{ github.token }}
+      - name: Run the actual composite action (changed)
+        id: changed
+        continue-on-error: true
+        uses: ./.github/actions/verify-reactivity-patch
+        with:
+          base: ${{ steps.cases.outputs.live }}
+          head: ${{ steps.cases.outputs.changed }}
+          artifact-id: ${{ needs.build.outputs.artifact-id }}
+          producer-revision: ${{ needs.build.outputs.revision }}
+          zip-sha256: ${{ needs.build.outputs.zip-sha256 }}
+          actions-token: ${{ github.token }}
+      - name: Run the actual composite action (unknown)
+        id: unknown
+        continue-on-error: true
+        uses: ./.github/actions/verify-reactivity-patch
+        with:
+          base: ${{ steps.cases.outputs.base }}
+          head: ${{ steps.cases.outputs.unknown }}
+          artifact-id: ${{ needs.build.outputs.artifact-id }}
+          producer-revision: ${{ needs.build.outputs.revision }}
+          zip-sha256: ${{ needs.build.outputs.zip-sha256 }}
+          actions-token: ${{ github.token }}
+      - name: Run the actual composite action (bad_digest)
+        id: bad_digest
+        continue-on-error: true
+        uses: ./.github/actions/verify-reactivity-patch
+        with:
+          base: ${{ steps.cases.outputs.base }}
+          head: ${{ steps.cases.outputs.live }}
+          artifact-id: ${{ needs.build.outputs.artifact-id }}
+          producer-revision: ${{ needs.build.outputs.revision }}
+          zip-sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+          actions-token: ${{ github.token }}
+      - name: Run the actual composite action (bad_revision)
+        id: bad_revision
+        continue-on-error: true
+        uses: ./.github/actions/verify-reactivity-patch
+        with:
+          base: ${{ steps.cases.outputs.base }}
+          head: ${{ steps.cases.outputs.live }}
+          artifact-id: ${{ needs.build.outputs.artifact-id }}
+          producer-revision: '0000000000000000000000000000000000000000'
+          zip-sha256: ${{ needs.build.outputs.zip-sha256 }}
+          actions-token: ${{ github.token }}
+      - name: Assert composite outcomes and report outputs
+        env:
+          UNCHANGED: ${{ steps.unchanged.outcome }}:${{ steps.unchanged.outputs.exit-code }}:${{ steps.unchanged.outputs.verdict }}
+          CHANGED: ${{ steps.changed.outcome }}:${{ steps.changed.outputs.exit-code }}:${{ steps.changed.outputs.verdict }}
+          UNKNOWN: ${{ steps.unknown.outcome }}:${{ steps.unknown.outputs.exit-code }}:${{ steps.unknown.outputs.verdict }}
+          BAD_DIGEST: ${{ steps.bad_digest.outcome }}:${{ steps.bad_digest.outputs.exit-code }}:${{ steps.bad_digest.outputs.verdict }}
+          BAD_REVISION: ${{ steps.bad_revision.outcome }}:${{ steps.bad_revision.outputs.exit-code }}:${{ steps.bad_revision.outputs.verdict }}
+          UNCHANGED_REPORT: ${{ steps.unchanged.outputs.report-path }}
+          CHANGED_REPORT: ${{ steps.changed.outputs.report-path }}
+          UNKNOWN_REPORT: ${{ steps.unknown.outputs.report-path }}
+          BAD_DIGEST_REPORT: ${{ steps.bad_digest.outputs.report-path }}
+          BAD_REVISION_REPORT: ${{ steps.bad_revision.outputs.report-path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'Composite outcomes: %s %s %s %s %s\n' \
+            "$UNCHANGED" "$CHANGED" "$UNKNOWN" "$BAD_DIGEST" "$BAD_REVISION"
+          test "$UNCHANGED" = success:0:unchanged_within_model
+          test "$CHANGED" = failure:1:changed
+          test "$UNKNOWN" = failure:2:unknown
+          test "$BAD_DIGEST" = failure:3:error
+          test "$BAD_REVISION" = failure:3:error
+          test -z "$BAD_DIGEST_REPORT"
+          test -z "$BAD_REVISION_REPORT"
+          jq -e '.status == "unchanged_within_model" and .model_complete' "$UNCHANGED_REPORT"
+          jq -e '.scopes[0].changes[0].change == "tracking_evidence_removed"' "$CHANGED_REPORT"
+          jq -e '.status == "unknown" and (.model_complete | not)' "$UNKNOWN_REPORT"
