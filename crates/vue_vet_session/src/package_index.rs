@@ -19,7 +19,7 @@ impl PackageIndex {
     let Some(directory) = package_path.parent() else {
       return;
     };
-    let Ok(package) = serde_json::from_str::<serde_json::Value>(source) else {
+    let Some(package) = vue_vet_core::parse_package_manifest(source) else {
       return;
     };
     self

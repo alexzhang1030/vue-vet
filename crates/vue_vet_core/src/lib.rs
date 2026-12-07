@@ -30,6 +30,15 @@ pub use line_index::LineIndex;
 pub use rule::*;
 pub use source_context::SourceContext;
 
+/// Decode a package manifest from the source selected by the caller.
+/// Keep the same JSON decoder across discovery, resolution and reporting
+/// instead of linking separate optimized static instantiations.
+#[must_use]
+#[inline(never)]
+pub fn parse_package_manifest(source: &str) -> Option<serde_json::Value> {
+  serde_json::from_str(source).ok()
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

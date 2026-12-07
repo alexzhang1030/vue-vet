@@ -415,7 +415,7 @@ fn classify_toolchain(root: &Path) -> CheckOutcome {
 fn read_installed_version(root: &Path, package: &str) -> Option<String> {
   let path = root.join("node_modules").join(package).join("package.json");
   let text = fs::read_to_string(path).ok()?;
-  let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+  let value = vue_vet_core::parse_package_manifest(&text)?;
   value.get("version")?.as_str().map(str::to_owned)
 }
 

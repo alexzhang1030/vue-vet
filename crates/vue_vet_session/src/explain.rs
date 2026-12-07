@@ -9,8 +9,8 @@ use vue_vet_core::{
   finding_id as diagnostic_finding_id,
 };
 use vue_vet_reactivity::{
-  explain_tracking_scope, module_id_matches, query_module_prefix, scope_covering_span,
-  select_tracking_scopes,
+  explain_tracking_scope, explain_tracking_scopes_ordered, module_id_matches, query_module_prefix,
+  scope_covering_span, select_tracking_scopes,
 };
 
 use crate::{ProjectSession, SessionError, registry::resolve_rule_meta};
@@ -68,20 +68,12 @@ pub fn explain_scope(
     ));
   }
   let snapshot = snapshot_for_explain(session)?;
-  let mut explains = collect_scope_explains(&snapshot.graph.module_reactivity, query);
+  let explains = collect_scope_explains(&snapshot.graph.module_reactivity, query);
   if explains.is_empty() {
     return Err(SessionError::message(format!(
       "no tracking scope matched `{query}`; try a binding name (e.g. `label`), `file.vue:label`, or `@offset` from `--print-reactivity`"
     )));
   }
-  explains.sort_by(|left, right| {
-    (left.module_id.as_str(), left.span.offset, left.kind.as_str(), left.callee.as_str()).cmp(&(
-      right.module_id.as_str(),
-      right.span.offset,
-      right.kind.as_str(),
-      right.callee.as_str(),
-    ))
-  });
   Ok((explains, snapshot.cache_status))
 }
 
@@ -129,7 +121,7 @@ fn collect_scope_explains(
   query: &str,
 ) -> Vec<ScopeExplain> {
   let query_module = query_module_prefix(query);
-  let mut explains = Vec::new();
+  let mut matches = Vec::new();
   for module in modules {
     let module_id = module.id.as_str();
     if let Some(prefix) = query_module
@@ -142,16 +134,16 @@ fn collect_scope_explains(
       // `module:` or bare module path → every scope in matching modules.
       if module_list_query(module_id, query) {
         for scope in &module.graph.scopes {
-          explains.push(explain_tracking_scope(module_id, scope));
+          matches.push((module_id, scope));
         }
       }
       continue;
     }
     for scope in selected {
-      explains.push(explain_tracking_scope(module_id, scope));
+      matches.push((module_id, scope));
     }
   }
-  explains
+  explain_tracking_scopes_ordered(matches)
 }
 
 /// `App.vue`, `App.vue:`, or trailing `path/App.vue:` lists all scopes in that module.

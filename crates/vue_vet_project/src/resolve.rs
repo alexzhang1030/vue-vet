@@ -256,7 +256,7 @@ fn package_root_types_for_js_entry(js_path: &Path) -> Option<PathBuf> {
     let package_json = dir.join("package.json");
     if package_json.is_file() {
       let text = std::fs::read_to_string(&package_json).ok()?;
-      let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+      let value = vue_vet_core::parse_package_manifest(&text)?;
       let import_rel = package_root_import_specifier(&value)?;
       let import_path = dir.join(import_rel);
       if !same_path(js_path, &import_path) {

@@ -282,7 +282,7 @@ fn report_framework(root: &Path) -> ReportFramework {
   let Ok(source) = fs::read_to_string(package) else {
     return ReportFramework::Vue;
   };
-  let Ok(package) = serde_json::from_str::<serde_json::Value>(&source) else {
+  let Some(package) = vue_vet_core::parse_package_manifest(&source) else {
     return ReportFramework::Vue;
   };
   let is_nuxt = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]

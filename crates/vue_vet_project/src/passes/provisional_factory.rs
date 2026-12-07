@@ -170,7 +170,7 @@ fn package_exports_import_path(types_path: &Path) -> Option<PathBuf> {
 }
 
 fn package_import_specifier(package_json: &str) -> Option<String> {
-  let value: serde_json::Value = serde_json::from_str(package_json).ok()?;
+  let value = vue_vet_core::parse_package_manifest(package_json)?;
   if let Some(import) = value
     .pointer("/exports/.")
     .and_then(|entry| match entry {
