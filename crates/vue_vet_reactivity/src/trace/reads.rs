@@ -558,6 +558,8 @@ fn collect_prefix_early_exits(
   }
 }
 
+// Keep the exceptional path out of the common prefix walk.
+#[cold]
 fn collect_try_prefix(
   semantic: &Semantic<'_>,
   stmt: &TryStatement<'_>,
@@ -596,13 +598,11 @@ fn collect_try_prefix(
     }
   }
 
-  let throws = match &stmt.handler {
-    None => exits.throws,
-    Some(handler) => match handler.body.body.as_slice() {
+  let throws =
+    stmt.handler.as_ref().map_or(exits.throws, |handler| match handler.body.body.as_slice() {
       [only] => single_exit(only).is_some_and(|exit| exits_before_read(exits, exit)),
       _ => false,
-    },
-  };
+    });
   let body_exits = ExitPath { returns: exits.returns, throws };
   collect_prefix_early_exits(semantic, &stmt.block.body, read_start, reads, guards, body_exits);
   if let Some(handler) = &stmt.handler {
