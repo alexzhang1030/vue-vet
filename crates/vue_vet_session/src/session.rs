@@ -526,7 +526,12 @@ impl ProjectSession {
     let Some(module) = scope_module(&snapshot, &scope.module_id) else {
       return Default::default();
     };
-    let evidence = vue_vet_reactivity::scoped_evidence(&module, scope);
+    let bindings = graph
+      .module_reactivity
+      .iter()
+      .find(|entry| entry.id.as_str() == scope.module_id)
+      .map_or(&[][..], |entry| entry.graph.bindings.as_slice());
+    let evidence = vue_vet_reactivity::scoped_evidence_with_bindings(&module, scope, bindings);
     let helper = evidence.import.and_then(|call| {
       let source_file = scope.module_id.strip_suffix("#script").unwrap_or(&scope.module_id);
       let mut targets = graph.edges.iter().filter_map(|edge| {

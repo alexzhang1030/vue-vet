@@ -40,7 +40,10 @@ mod bindings;
 mod branch_explain;
 mod imported_explain;
 pub use branch_explain::scoped_conditions;
-pub use imported_explain::{ScopedEvidence, ScopedHelper, explain_scoped_helper, scoped_evidence};
+pub use imported_explain::{
+  ScopedArgument, ScopedEvidence, ScopedHelper, ScopedParameter, explain_scoped_helper,
+  scoped_evidence, scoped_evidence_with_bindings,
+};
 mod branch_hygiene;
 mod context;
 mod expr;

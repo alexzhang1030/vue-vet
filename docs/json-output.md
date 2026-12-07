@@ -551,6 +551,19 @@ the ordinary caller's unknown-call evidence is retained. The text label
 “bounded comparison via direct import” refers only to this extra evidence,
 not to completeness of the ordinary caller graph.
 
+A direct helper can also take one stable named argument. This requires the
+same top-level caller `const` binding on both sides, initialized by a direct
+Vue `reactive` import over a small primitive record and used only as the
+helper argument. The function must take one plain parameter and read only
+known static fields of it. Spreads, defaults, destructuring, unknown or
+opaque types, object accessors, mutation, and escaping aliases are not
+followed. Renaming only the helper parameter does not change evidence;
+normalized paths use the caller binding (for example, `stats.samples`).
+Optional `imported_helper.argument` records that binding and each checkout's
+caller declaration/use and definition parameter/name. Parameter spans are
+relative to `definition_module_id`; caller declaration/use spans are relative
+to `caller_module_id`. The ordinary caller still reports its analysis gaps.
+
 ### JSON shape
 
 ```json

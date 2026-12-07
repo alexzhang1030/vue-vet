@@ -719,3 +719,79 @@ fn scope_before_attributes_direct_import_and_abstains_on_mutation() {
     assert!(diff.pointer("/imported_helper").is_none(), "{diff}");
   }
 }
+
+#[test]
+fn scope_before_maps_one_stable_reactive_argument_to_the_caller() {
+  let caller = "<script setup>\nimport { computed, reactive } from 'vue'\nimport { readFrame as getFrame } from './metrics'\nconst stats = reactive({ status: 'ready', samples: 180, frameP95: 16 })\nconst label = computed(() => getFrame(stats))\n</script>";
+  let helper = "export function readFrame(input) {\n const status = input.status\n const samples = input.samples\n if (status === 'ready' && samples >= 120) return input.frameP95\n return 0\n}";
+  let changed = helper.replace("input", "sampleState").replace(">= 120", ">= 240");
+  let before = TempProject::new("scope-argument-base", caller);
+  let after = TempProject::new("scope-argument-head", caller);
+  let _base = before.write_source("metrics.ts", helper);
+  let _head = after.write_source("metrics.ts", &changed);
+  let diff = scope_diff_json(&before, &after);
+  for (path, expected) in [
+    ("caller_module_id", "App.vue"),
+    ("definition_module_id", "metrics.ts"),
+    ("argument/caller_binding", "stats"),
+    ("argument/before/parameter_name", "input"),
+    ("argument/after/parameter_name", "sampleState"),
+    ("changes/0/binding", "stats"),
+    ("changes/0/property", "frameP95"),
+    ("changes/0/before_condition", "stats.status === \"ready\" && stats.samples >= 120 is true"),
+    ("changes/0/after_condition", "stats.status === \"ready\" && stats.samples >= 240 is true"),
+  ] {
+    assert_eq!(
+      diff.pointer(&format!("/imported_helper/{path}")).and_then(Value::as_str),
+      Some(expected),
+      "{diff}"
+    );
+  }
+  for (path, offset) in [
+    ("argument/before/caller_declaration", caller.find("stats =")),
+    ("argument/after/caller_use", caller.rfind("stats")),
+    ("argument/before/parameter", helper.find("input")),
+    ("argument/after/parameter", changed.find("sampleState")),
+    ("changes/0/after/0/span", changed.find("sampleState.frameP95")),
+  ] {
+    assert_eq!(
+      diff.pointer(&format!("/imported_helper/{path}/offset")).and_then(Value::as_u64),
+      offset.map(|offset| offset as u64),
+      "{diff}"
+    );
+  }
+  for (other_caller, other_helper) in [
+    (caller.to_owned(), format!("// moved\n{}", helper.replace("input", "sampleState"))),
+    (caller.replace("getFrame(stats)", "getFrame({ ...stats })"), changed.clone()),
+    (caller.replace("getFrame(stats)", "getFrame(...[stats])"), changed.clone()),
+    (caller.replace("const stats", "let stats"), changed.clone()),
+    (caller.replace("const label", "stats.samples += 1\nconst label"), changed.clone()),
+    (caller.replace("const label", "const escaped = stats\nconst label"), changed.clone()),
+    (caller.replace("const label", "eval('stats.samples = 0')\nconst label"), changed.clone()),
+    (caller.replace("const label", "send(stats)\nconst label"), changed.clone()),
+    (caller.replace("samples: 180", "__v_skip: true, samples: 180"), changed.clone()),
+    (caller.replace("samples: 180", "get samples() { return 180 }"), changed.clone()),
+    (caller.to_owned(), changed.replace("(sampleState)", "(sampleState: UnknownRecord)")),
+    (caller.to_owned(), changed.replace("(sampleState)", "(sampleState = {})")),
+    (caller.to_owned(), changed.replace("(sampleState)", "(...sampleState)")),
+    (caller.to_owned(), changed.replace("(sampleState)", "({ sampleState })")),
+    (
+      caller.to_owned(),
+      changed.replace("const status", "sampleState.samples = 180\n const status"),
+    ),
+    (
+      caller.to_owned(),
+      changed.replace("const status", "const alias = sampleState\n const status"),
+    ),
+    (
+      caller.to_owned(),
+      changed.replace("const status", "delete sampleState.samples\n const status"),
+    ),
+    (caller.to_owned(), changed.replace("sampleState.samples", "sampleState[key]")),
+  ] {
+    let unknown = TempProject::new("scope-argument-unknown", &other_caller);
+    let _def = unknown.write_source("metrics.ts", &other_helper);
+    let diff = scope_diff_json(&before, &unknown);
+    assert!(diff.pointer("/imported_helper").is_none(), "{diff}");
+  }
+}

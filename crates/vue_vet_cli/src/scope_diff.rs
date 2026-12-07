@@ -33,8 +33,25 @@ struct HelperChange<'a> {
   after_call: SourceSpan,
   before_definition: SourceSpan,
   after_definition: SourceSpan,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  argument: Option<HelperArgument<'a>>,
   changes: Vec<PathChange<'a>>,
   uncompared_predicates: Vec<&'a str>,
+}
+
+#[derive(Serialize)]
+struct HelperArgument<'a> {
+  caller_binding: &'a str,
+  before: ArgumentSite<'a>,
+  after: ArgumentSite<'a>,
+}
+
+#[derive(Serialize)]
+struct ArgumentSite<'a> {
+  caller_declaration: SourceSpan,
+  caller_use: SourceSpan,
+  parameter_name: &'a str,
+  parameter: SourceSpan,
 }
 
 type ReadList<'a> = Vec<&'a ScopeExplainDep>;
@@ -248,6 +265,28 @@ impl<'a> ScopeDiff<'a> {
     {
       return;
     }
+    let argument = match (before.call.argument.as_deref(), after.call.argument.as_deref()) {
+      (None, None) => None,
+      (Some(a), Some(b)) if a.binding == b.binding => {
+        let (Some(old), Some(new)) = (&before.parameter, &after.parameter) else { return };
+        Some(HelperArgument {
+          caller_binding: &a.binding,
+          before: ArgumentSite {
+            caller_declaration: a.declaration,
+            caller_use: a.usage,
+            parameter_name: &old.name,
+            parameter: old.span,
+          },
+          after: ArgumentSite {
+            caller_declaration: b.declaration,
+            caller_use: b.usage,
+            parameter_name: &new.name,
+            parameter: new.span,
+          },
+        })
+      }
+      _ => return,
+    };
     let Ok(diff) = compare(
       std::slice::from_ref(&before.scope),
       std::slice::from_ref(&after.scope),
@@ -268,6 +307,7 @@ impl<'a> ScopeDiff<'a> {
       after_call: after.call.span,
       before_definition: before.scope.span,
       after_definition: after.scope.span,
+      argument,
       changes: diff.changes,
       uncompared_predicates: diff.uncompared_predicates,
     }));
@@ -304,13 +344,14 @@ impl<'a> ScopeDiff<'a> {
         "bounded comparison via direct import {}:{}",
         helper.definition_module_id, helper.export
       );
+      let argument_name = helper.argument.as_ref().map_or("", |arg| arg.caller_binding);
       for (side, local, call, def) in [
         ("before", helper.before_local, helper.before_call, helper.before_definition),
         ("after", helper.after_local, helper.after_call, helper.after_definition),
       ] {
         let _write = writeln!(
           text,
-          "  {side}: {local}() at {}:{}:{}; definition at {}:{}:{}",
+          "  {side}: {local}({argument_name}) at {}:{}:{}; definition at {}:{}:{}",
           helper.caller_module_id,
           call.line,
           call.column,
@@ -318,6 +359,22 @@ impl<'a> ScopeDiff<'a> {
           def.line,
           def.column
         );
+      }
+      if let Some(argument) = &helper.argument {
+        for (side, origin) in [("before", &argument.before), ("after", &argument.after)] {
+          let _write = writeln!(
+            text,
+            "  {side}: argument {} at {}:{}:{} binds to {} at {}:{}:{}",
+            argument.caller_binding,
+            helper.caller_module_id,
+            origin.caller_use.line,
+            origin.caller_use.column,
+            origin.parameter_name,
+            helper.definition_module_id,
+            origin.parameter.line,
+            origin.parameter.column
+          );
+        }
       }
       render_paths(&mut text, &helper.changes, &helper.uncompared_predicates);
     }
