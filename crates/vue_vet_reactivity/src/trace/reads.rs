@@ -504,13 +504,13 @@ fn write_predicate(
       );
       match predicate_operand(&binary.right) {
         Expression::NumericLiteral(value) if value.value.is_finite() => {
-          write!(text, "{}", value.value).ok()?
+          write!(text, "{}", value.value).ok()?;
         }
         Expression::StringLiteral(value) if strict && value.value.len() <= 64 => {
-          write!(text, "{:?}", value.value.as_str()).ok()?
+          write!(text, "{:?}", value.value.as_str()).ok()?;
         }
         Expression::BooleanLiteral(value) if strict => {
-          text.push_str(if value.value { "true" } else { "false" })
+          text.push_str(if value.value { "true" } else { "false" });
         }
         _ => return None,
       }
