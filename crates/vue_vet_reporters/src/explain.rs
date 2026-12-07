@@ -96,7 +96,7 @@ pub fn render_scope_explain_text(explain: &ScopeExplain) -> String {
       output.push_str(&dep.path);
       output.push_str(" — ");
       output.push_str(&dep.reason_label);
-      let _ = write!(output, " at {}:{}", dep.span.line, dep.span.column);
+      let _written = write!(output, " at {}:{}", dep.span.line, dep.span.column);
       if !dep.guard_evidence.is_empty() {
         output.push_str(" (guard reads: ");
         for (index, guard) in dep.guard_evidence.iter().enumerate() {
@@ -108,7 +108,7 @@ pub fn render_scope_explain_text(explain: &ScopeExplain) -> String {
             output.push('.');
             output.push_str(property);
           }
-          let _ = write!(output, " at {}:{}", guard.span.line, guard.span.column);
+          let _written = write!(output, " at {}:{}", guard.span.line, guard.span.column);
         }
         output.push(')');
       }
