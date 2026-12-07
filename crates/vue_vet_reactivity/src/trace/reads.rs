@@ -5,15 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use oxc_ast::{
   AstKind,
   ast::{
-    Argument, BindingPattern, Expression, FunctionBody, IdentifierReference, Statement,
-    TryStatement, VariableDeclarationKind,
+    Argument, BinaryOperator, BindingPattern, Expression, FunctionBody, IdentifierReference,
+    LogicalOperator, Statement, TryStatement, UnaryOperator, VariableDeclarationKind,
   },
 };
 use oxc_semantic::{NodeId, Semantic};
 use oxc_span::{GetSpan, Span};
 use vue_vet_core::{
-  ReactiveBindingFact, ReactiveGuardFact, ReactiveGuardRole, ReactiveReadFact, ReactiveReadKind,
-  ScriptKind,
+  ReactiveBindingFact, ReactiveGuardCondition, ReactiveGuardFact, ReactiveGuardRole,
+  ReactiveReadFact, ReactiveReadKind, ScriptKind,
 };
 
 use super::{
@@ -73,6 +73,14 @@ impl RawReactiveRead {
 pub(super) struct RawGuard {
   read: RawReactiveRead,
   role: ReactiveGuardRole,
+  condition: Option<Box<RawCondition>>,
+}
+
+#[derive(Debug)]
+struct RawCondition {
+  predicate: Option<Box<str>>,
+  expected: bool,
+  span: Span,
 }
 
 pub(super) fn collect_scope_reads(
@@ -416,24 +424,138 @@ fn push_guard_reads(
   reads: &[RawReactiveRead],
   predicate: &Expression<'_>,
   role: ReactiveGuardRole,
+  branch: Option<bool>,
 ) {
   guards.conditional = true;
   let mut aliases = Vec::new();
   collect_guard_inputs(semantic, predicate, &mut aliases);
   let predicate_span = predicate.span();
+  let mut normalized = None;
   for read in reads.iter().filter(|read| {
     !read.outside_tracking
       && (span_contains(predicate_span, read.span)
         || (read.caller_hops.is_empty() && aliases.contains(&read.span)))
   }) {
-    if !guards.reactive.iter().any(|guard| {
+    if let Some(existing) = guards.reactive.iter_mut().find(|guard| {
       guard.read.binding == read.binding
         && guard.read.property == read.property
         && guard.read.span == read.span
     }) {
-      guards.reactive.push(RawGuard { read: read.clone(), role });
+      if let Some(condition) = &mut existing.condition {
+        // The same snapshot can control several ancestors. A single input
+        // row cannot represent that conjunction without losing evidence.
+        condition.predicate = None;
+      }
+      continue;
     }
+    let condition = branch.map(|expected| {
+      let predicate =
+        normalized.get_or_insert_with(|| normalize_predicate(semantic, reads, predicate, 8));
+      Box::new(RawCondition { predicate: predicate.clone(), expected, span: predicate_span })
+    });
+    guards.reactive.push(RawGuard { read: read.clone(), role, condition });
   }
+}
+
+/// Model source shape, not JavaScript equivalence. In particular, do not
+/// commute conjunctions (order affects tracking) or infer runtime types.
+fn normalize_predicate(
+  semantic: &Semantic<'_>,
+  reads: &[RawReactiveRead],
+  expr: &Expression<'_>,
+  depth: u8,
+) -> Option<Box<str>> {
+  let next = depth.checked_sub(1)?;
+  let expr = predicate_operand(expr);
+  let render = |value| normalize_predicate(semantic, reads, value, next);
+  match expr {
+    Expression::LogicalExpression(logical) if logical.operator == LogicalOperator::And => {
+      let left = render(&logical.left)?;
+      let right = render(&logical.right)?;
+      let text = format!("{left} && {right}");
+      (text.len() <= 256).then(|| text.into_boxed_str())
+    }
+    Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::LogicalNot => {
+      Some(format!("!({})", render(&unary.argument)?).into_boxed_str())
+    }
+    Expression::BinaryExpression(binary) => {
+      let left = predicate_read(semantic, reads, &binary.left)?;
+      let right = match predicate_operand(&binary.right) {
+        Expression::NumericLiteral(value) if value.value.is_finite() => value.value.to_string(),
+        Expression::StringLiteral(value)
+          if value.value.len() <= 64
+            && matches!(
+              binary.operator,
+              BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+            ) =>
+        {
+          format!("{:?}", value.value.as_str())
+        }
+        Expression::BooleanLiteral(value)
+          if matches!(
+            binary.operator,
+            BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+          ) =>
+        {
+          value.value.to_string()
+        }
+        _ => return None,
+      };
+      let operator = match binary.operator {
+        BinaryOperator::StrictEquality => "===",
+        BinaryOperator::StrictInequality => "!==",
+        BinaryOperator::LessThan => "<",
+        BinaryOperator::LessEqualThan => "<=",
+        BinaryOperator::GreaterThan => ">",
+        BinaryOperator::GreaterEqualThan => ">=",
+        _ => return None,
+      };
+      let text = format!("{left} {operator} {right}");
+      (text.len() <= 256).then(|| text.into_boxed_str())
+    }
+    _ => predicate_read(semantic, reads, expr),
+  }
+}
+
+fn predicate_operand<'a, 'b>(mut expr: &'a Expression<'b>) -> &'a Expression<'b> {
+  while let Expression::ParenthesizedExpression(paren) = expr {
+    expr = &paren.expression;
+  }
+  expr
+}
+
+fn predicate_read(
+  semantic: &Semantic<'_>,
+  reads: &[RawReactiveRead],
+  expr: &Expression<'_>,
+) -> Option<Box<str>> {
+  let expr = predicate_operand(expr);
+  let (direct, snapshot) = match expr {
+    Expression::Identifier(reference) => (reference.span, guard_snapshot_read(semantic, reference)),
+    Expression::StaticMemberExpression(member)
+      if !member.optional && member.object.get_identifier_reference().is_some() =>
+    {
+      (member.span, None)
+    }
+    _ => return None,
+  };
+  let mut matched = reads.iter().filter(|read| {
+    !read.outside_tracking
+      && read.caller_hops.is_empty()
+      && (read.span == direct || snapshot == Some(read.span))
+  });
+  let read = matched.next()?;
+  if matched.next().is_some() || read.binding.contains('@') {
+    return None;
+  }
+  let size = read.binding.len() + read.property.as_ref().map_or(0, |property| property.len() + 1);
+  if size > 96 {
+    return None;
+  }
+  Some(read.property.as_ref().map_or_else(
+    || read.binding.as_str().into(),
+    |property| format!("{}.{property}", read.binding).into_boxed_str(),
+  ))
 }
 
 /// A local constant snapshot can feed a predicate without a second Vue read.
@@ -545,7 +667,7 @@ fn collect_prefix_early_exits(
           && guard.alternate.is_none()
           && single_exit(&guard.consequent).is_some_and(|exit| exits_before_read(exits, exit)) =>
       {
-        push_guard_reads(semantic, guards, reads, &guard.test, ReactiveGuardRole::EarlyExit);
+        push_guard_reads(semantic, guards, reads, &guard.test, ReactiveGuardRole::EarlyExit, None);
       }
       Statement::BlockStatement(block) => {
         collect_prefix_early_exits(semantic, &block.body, read_start, reads, guards, exits);
@@ -668,6 +790,7 @@ fn path_guards(
             reads,
             &statement.test,
             ReactiveGuardRole::BranchTest,
+            Some(span_contains(statement.consequent.span(), read.span)),
           );
         }
       }
@@ -691,6 +814,7 @@ fn path_guards(
             reads,
             &expression.test,
             ReactiveGuardRole::BranchTest,
+            Some(span_contains(expression.consequent.span(), read.span)),
           );
         }
       }
@@ -703,6 +827,7 @@ fn path_guards(
           reads,
           &expression.left,
           ReactiveGuardRole::ShortCircuit,
+          None,
         );
       }
       AstKind::SwitchCase(case) if span_contains(case.span, read.span) => {
@@ -714,6 +839,7 @@ fn path_guards(
             reads,
             &switch_statement.discriminant,
             ReactiveGuardRole::SwitchDiscriminant,
+            None,
           );
         }
       }
@@ -1120,6 +1246,13 @@ fn classify_path_guards(input: &ClassifyRead<'_>) -> PathGuards {
     guards.conditional |= site.conditional;
     guards.reactive.extend(site.reactive);
   }
+  if !input.read.caller_hops.is_empty() {
+    for guard in &mut guards.reactive {
+      if let Some(condition) = &mut guard.condition {
+        condition.predicate = None;
+      }
+    }
+  }
   guards.reactive.sort_by_key(|guard| (guard.read.span.start, guard.role as u8));
   guards.reactive.dedup_by(|left, right| {
     left.role == right.role
@@ -1227,6 +1360,13 @@ fn classify_read(input: &ClassifyRead<'_>) -> ReactiveReadFact {
         property: guard.read.property,
         span: source_span(input.sfc_source, input.script_offset, guard.read.span),
         role: guard.role,
+        condition: guard.condition.map(|condition| {
+          Box::new(ReactiveGuardCondition {
+            predicate: condition.predicate,
+            expected: condition.expected,
+            span: source_span(input.sfc_source, input.script_offset, condition.span),
+          })
+        }),
       })
       .collect(),
     guarded_by,

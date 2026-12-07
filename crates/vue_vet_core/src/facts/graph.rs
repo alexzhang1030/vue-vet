@@ -204,12 +204,23 @@ pub enum ReactiveDependencyKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ReactiveGuardCondition {
+  /// Canonical, bounded source evidence; absent when the predicate is not modeled.
+  pub predicate: Option<Box<str>>,
+  /// True for the consequent, false for the alternate.
+  pub expected: bool,
+  pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ReactiveGuardFact {
   pub binding: String,
   pub property: Option<String>,
   pub span: SourceSpan,
   #[serde(default)]
   pub role: ReactiveGuardRole,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub condition: Option<Box<ReactiveGuardCondition>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -441,7 +452,7 @@ pub struct ReactivityEffectFact {
 /// control-flow guard can classify a read as conditional without a reactive guard.
 /// Direct same-body constant snapshots preserve their original guard-read spans.
 /// v43: tracking scopes retain implicit-execution gaps and source locations.
-pub const REACTIVITY_GRAPH_VERSION: u32 = 44;
+pub const REACTIVITY_GRAPH_VERSION: u32 = 45;
 
 const fn default_reactivity_graph_version() -> u32 {
   1

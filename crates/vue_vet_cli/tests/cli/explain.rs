@@ -375,7 +375,7 @@ const label = computed(() => {
 </script>";
   let after = TempProject::new("scope-after", changed);
   let diff = scope_diff_json(&before, &after);
-  assert_eq!(diff.get("schema_version").and_then(Value::as_u64), Some(1));
+  assert_eq!(diff.get("schema_version").and_then(Value::as_u64), Some(2));
   assert_eq!(diff.get("module_id").and_then(Value::as_str), Some("App.vue"));
   assert_eq!(diff.get("binding").and_then(Value::as_str), Some("label"));
   let text = |path| diff.pointer(path).and_then(Value::as_str);
@@ -473,5 +473,120 @@ const label = computed(() => {
   assert_eq!(
     offset("/changes/0/after/0/guard_evidence/0/span/offset"),
     thrown.find("gate.value").map(|offset| offset as u64)
+  );
+}
+
+#[test]
+fn scope_before_compares_branch_arms_and_keeps_predicate_spans() {
+  let source = "<script setup>\n\
+    import { computed, ref } from 'vue'\n\
+    const gate = ref(false)\n\
+    const metric = ref(1)\n\
+    const label = computed(() => gate.value ? metric.value : 0)\n\
+    </script>";
+  let alternate = source.replace("metric.value : 0", "0 : metric.value");
+  let before = TempProject::new("scope-before-consequent", source);
+  let after = TempProject::new("scope-after-alternate", &alternate);
+  let diff = scope_diff_json(&before, &after);
+  let metric = "/changes/0";
+  assert_eq!(diff.pointer(&format!("{metric}/binding")).and_then(Value::as_str), Some("metric"));
+  assert_eq!(
+    diff.pointer(&format!("{metric}/change")).and_then(Value::as_str),
+    Some("evidence_changed")
+  );
+  for (side, expected) in [("before", true), ("after", false)] {
+    let evidence = format!("{metric}/{side}/0/guard_evidence/0/condition");
+    let path = |field| format!("{evidence}/{field}");
+    assert_eq!(diff.pointer(&path("predicate")).and_then(Value::as_str), Some("gate.value"));
+    assert_eq!(diff.pointer(&path("expected")).and_then(Value::as_bool), Some(expected));
+    assert_eq!(
+      diff.pointer(&path("span/offset")).and_then(Value::as_u64),
+      source.find("gate.value").map(|offset| offset as u64)
+    );
+  }
+  let output = run(&[
+    &after.root().to_string_lossy(),
+    "--scope-before",
+    &before.root().to_string_lossy(),
+    "--explain-scope",
+    "App.vue:label",
+    "--no-cache",
+  ]);
+  let display = String::from_utf8_lossy(&output.stdout);
+  assert!(output.status.success(), "{display}");
+  assert!(display.contains("branch gate.value is true"), "{display}");
+  assert!(display.contains("branch gate.value is false"), "{display}");
+}
+
+#[test]
+fn scope_before_compares_heatmap_threshold_but_not_formatting() {
+  let source = r#"<script setup lang="ts">
+import { computed, reactive } from 'vue'
+const stats = reactive({ status: "ready", samples: 180, frameP95: 16 })
+const label = computed(() => {
+  const status = stats.status
+  const samples = stats.samples
+  if (status === "ready" && samples >= 120) return stats.frameP95
+  return 0
+})
+</script>"#;
+  let after = source.replace(">= 120", ">= 240");
+  let formatting = source.replace(
+    r#"status === "ready" && samples >= 120"#,
+    "((status) === ('ready'))  &&\r\n   ((samples) >= (1_20))",
+  );
+  let before = TempProject::new("scope-before-heatmap", source);
+  let moved = TempProject::new("scope-after-heatmap-format", &formatting);
+  let diff = scope_diff_json(&before, &moved);
+  assert_eq!(diff.pointer("/changes"), Some(&serde_json::json!([])), "{diff}");
+  assert_eq!(diff.pointer("/uncompared_predicates"), Some(&serde_json::json!([])), "{diff}");
+  let after = TempProject::new("scope-after-heatmap-threshold", &after);
+  let diff = scope_diff_json(&before, &after);
+  assert_eq!(
+    diff.pointer("/changes/0/property").and_then(Value::as_str),
+    Some("frameP95"),
+    "{diff}"
+  );
+  for (side, n) in [("before", 120), ("after", 240)] {
+    let path = format!("/changes/0/{side}/0/guard_evidence/0/condition/predicate");
+    assert_eq!(
+      diff.pointer(&path).and_then(Value::as_str),
+      Some(format!("stats.status === \"ready\" && stats.samples >= {n}").as_str()),
+      "{diff}"
+    );
+  }
+}
+
+#[test]
+fn scope_before_abstains_on_unsupported_and_ambiguous_predicates() {
+  let source = r"<script setup>
+import { computed, ref } from 'vue'
+const gate = ref(2)
+const metric = ref(1)
+const label = computed(() => gate.value + 1 > 0 ? metric.value : 0)
+</script>";
+  let model = TempProject::new("scope-unsupported", source);
+  let changed = TempProject::new("scope-unsupported-after", &source.replace("+ 1", "+ 2"));
+  for after in [&model, &changed] {
+    let diff = scope_diff_json(&model, after);
+    assert_eq!(diff.pointer("/changes"), Some(&serde_json::json!([])), "{diff}");
+    assert_eq!(
+      diff.pointer("/uncompared_predicates"),
+      Some(&serde_json::json!(["metric.value"])),
+      "{diff}"
+    );
+  }
+  let two_reads = source.replace(
+    "gate.value + 1 > 0 ? metric.value : 0",
+    "{ if (gate.value > 0) return metric.value; if (gate.value > 1) return metric.value; return 0 }",
+  );
+  let before = TempProject::new("scope-ambiguous-predicate", &two_reads);
+  let after = TempProject::new("scope-ambiguous-predicate-after", &two_reads.replace("> 1", "> 2"));
+  let diff = scope_diff_json(&before, &after);
+  assert_eq!(diff.pointer("/changes"), Some(&serde_json::json!([])), "{diff}");
+  assert_eq!(
+    diff.pointer("/uncompared_predicates"),
+    Some(&serde_json::json!(["metric.value"])),
+    "{diff}"
   );
 }
