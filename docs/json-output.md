@@ -507,9 +507,9 @@ query must resolve to one named scope with the same relative module ID,
 binding, kind, and callee in each checkout. Missing or ambiguous matches
 are operational failures (exit 2), not inferred scope additions/deletions.
 Use the same analysis settings and install the necessary dependencies in
-both checkouts. The default explain command/output is unchanged.
+both checkouts. The default scope explain command and its JSON are unchanged.
 
-With `--format json`, this comparison has `schema_version: 1` and a named
+With `--format json`, this comparison has `schema_version: 2` and a named
 scope identity, full `before` / `after` scope evidence, and sorted `changes`.
 Each change contains a binding/property and before/after read evidence,
 with each span relative to its own checkout. It reports added or removed
@@ -518,8 +518,24 @@ reactive guard inputs/roles. When the side without tracking evidence has
 analysis gaps or unpaired paths the change is `unknown`, not read absence.
 Location-only edits and repeated identical evidence do not count as changes.
 Generated offset identities are not matched (`unpaired_offset_paths`).
-This does not pair renames, compare predicate polarity, or promise actual
-runtime subscriptions or scheduling behavior.
+Schema 2 additionally compares modeled branch predicates for a single
+matching tracked read on each side. A changed row may carry optional
+`before_condition` and `after_condition` strings, such as `gate.value is false`
+for an alternate arm. The existing guard and read spans are retained.
+The subset is static reactive reads (including supported
+local const snapshots), logical negation, ordered conjunctions, and
+strict equality or relational comparisons against supported literals.
+Only the expression shape is compared, ignoring whitespace, grouping
+parentheses, and offsets; this is not a JavaScript equivalence check.
+
+A null `predicate` means the test exists but the tracer cannot model it.
+`uncompared_predicates` lists read paths with the same kind and guard inputs, but unsupported or
+ambiguous branch conditions; these are not reported as changes just
+because their text differs. Early-exit, short-circuit, and switch guards
+keep their existing input/role evidence. This does not pair renames or
+promise runtime subscriptions or scheduling behavior. Consumers requiring
+the original version-1 semantics should check `schema_version`; existing
+fields and change labels are retained.
 
 ### JSON shape
 

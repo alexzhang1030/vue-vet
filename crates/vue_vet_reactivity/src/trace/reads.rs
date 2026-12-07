@@ -462,7 +462,7 @@ fn collect_guard_inputs(semantic: &Semantic<'_>, expr: &Expression<'_>, spans: &
   }
 }
 
-fn guard_snapshot_read(
+pub(super) fn guard_snapshot_read(
   semantic: &Semantic<'_>,
   reference: &IdentifierReference<'_>,
 ) -> Option<Span> {

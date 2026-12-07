@@ -37,6 +37,8 @@ use oxc_span::Span;
 use vue_vet_core::{ReactiveBindingFact, ReactiveBindingKind, ReactivityGraph, ScriptKind};
 
 mod bindings;
+mod branch_explain;
+pub use branch_explain::scoped_conditions;
 mod branch_hygiene;
 mod context;
 mod expr;

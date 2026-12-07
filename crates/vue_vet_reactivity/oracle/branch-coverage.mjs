@@ -58,3 +58,35 @@ for (const hoisted of [true, false]) {
 }
 
 console.log("branch coverage: four paths and both Heatmap variants match Vue 3.5.40");
+
+// Runtime premise for the static comparison; no benchmark or scheduler claim.
+for (const gateValue of [false, true]) {
+  const gate = ref(gateValue);
+  const metric = ref(1);
+  for (const alternate of [false, true]) {
+    const seen = new Set();
+    const label = computed(
+      alternate ? () => gate.value ? 0 : metric.value : () => gate.value ? metric.value : 0,
+      { onTrack: ({ target }) => seen.add(target) },
+    );
+    void label.value;
+    assert.equal(seen.has(metric), gateValue !== alternate);
+  }
+}
+for (const [status, samples, before, after] of [
+  ["ready", 119, false, false], ["ready", 180, true, false],
+  ["ready", 240, true, true], ["measuring", 240, false, false],
+]) {
+  const stats = reactive({ status, samples, frameP95: 16 });
+  for (const [get, expected] of [
+    [() => stats.status === "ready" && stats.samples >= 120 ? stats.frameP95 : 0, before],
+    [() => stats.status === "ready" && stats.samples >= 240 ? stats.frameP95 : 0, after],
+    [() => (stats.status === "ready") && ((stats.samples) >= (120)) ? stats.frameP95 : 0, before],
+  ]) {
+    const keys = new Set();
+    const label = computed(get, { onTrack: ({ key }) => keys.add(key) });
+    void label.value;
+    assert.equal(keys.has("frameP95"), expected);
+  }
+}
+console.log("branch comparison: arm swap, formatting, and Heatmap threshold match Vue 3.5.40");

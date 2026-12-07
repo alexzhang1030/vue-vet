@@ -344,6 +344,14 @@ fn attach_reused_summaries(
   }
 }
 
+/// Reuse the SFC script boundary for an opt-in scoped explanation.
+#[must_use]
+pub fn scope_script_source(path: &Path, source: &str, ordinary: bool) -> Option<ModuleSource> {
+  let descriptor = parse_sfc(source, SfcParseOptions::default()).ok()?;
+  let (primary, companion) = dual_module_sources(path, source, &descriptor);
+  if ordinary { companion } else { primary }
+}
+
 /// Primary (`script setup` preferred) and optional ordinary dual companion.
 fn dual_module_sources(
   path: &Path,

@@ -236,3 +236,15 @@ capability-gated).
 Per-version contract refinements (v22–v43), the 2026-07 reorientation from A4
 depth to A1/A3 breadth, and the dated decision log live in `git log` for this
 file and in the tracker issues; they are not restated here.
+
+## Compare branch evidence without evaluating the app
+
+Scope comparison can show a required true/false arm and a bounded AST
+projection of a branch predicate, keyed to resolved reactive inputs and
+reported with the original input and read spans. Compute it only for scoped
+diffs over the analyzed source, not in the normal graph or its cache. Keep
+source shape separate from
+runtime equivalence, short-circuit timing, and scheduling. A missing proof
+or ambiguous pairing is unknown, not a change. See the
+[scope comparison JSON contract](../../docs/json-output.md#compare-one-named-scope-between-checkouts)
+and the pinned Vue `branch-coverage.mjs` witness.

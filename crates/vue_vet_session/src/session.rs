@@ -485,6 +485,40 @@ impl ProjectSession {
     crate::explain::explain_scope(self, query)
   }
 
+  /// Branch conditions are computed only for an explicit two-checkout review.
+  /// Use the same immutable discovery input as the explained scope, not a
+  /// fresh disk read which may have drifted from the graph's spans.
+  #[must_use]
+  pub fn scoped_conditions(&self, scope: &ScopeExplain) -> Vec<(usize, String)> {
+    let Ok(core) = self.lock_core() else { return Vec::new() };
+    let Some(snapshot) = core.inputs.snapshot.as_ref().map(Arc::clone) else {
+      return Vec::new();
+    };
+    drop(core);
+    let ordinary = scope.module_id.strip_suffix("#script");
+    let file_id = ordinary.unwrap_or(&scope.module_id);
+    let Some(input) = snapshot.sources.iter().find(|input| input.file_id.as_str() == file_id)
+    else {
+      return Vec::new();
+    };
+    let module = match &input.kind {
+      crate::discovery::SourceKind::Vue => {
+        vue_vet_vize::scope_script_source(Path::new(file_id), &input.source, ordinary.is_some())
+      }
+      crate::discovery::SourceKind::Script { language } => {
+        Some(vue_vet_reactivity::ModuleSource::standalone(
+          file_id,
+          Arc::clone(&input.source),
+          language.as_str(),
+          vue_vet_core::ScriptKind::Script,
+        ))
+      }
+    };
+    module
+      .as_ref()
+      .map_or_else(Vec::new, |module| vue_vet_reactivity::scoped_conditions(module, scope))
+  }
+
   /// Last committed snapshot when the workspace revision is unchanged.
   ///
   /// This is the full IR (including module reactivity), even when the last

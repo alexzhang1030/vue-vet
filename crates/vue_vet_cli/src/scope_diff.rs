@@ -3,7 +3,7 @@ use std::fmt::Write;
 
 use serde::Serialize;
 
-use vue_vet_core::{ScopeExplain, ScopeExplainDep};
+use vue_vet_core::{ReactiveGuardRole, ScopeExplain, ScopeExplainDep};
 
 #[derive(Serialize)]
 pub struct ScopeDiff<'a> {
@@ -16,9 +16,12 @@ pub struct ScopeDiff<'a> {
   /// Paths whose name embeds a generated source offset cannot be paired.
   unpaired_offset_paths: bool,
   changes: Vec<PathChange<'a>>,
+  /// Conditional read paths whose predicate evidence could not be compared.
+  uncompared_predicates: Vec<&'a str>,
 }
 
 type ReadList<'a> = Vec<&'a ScopeExplainDep>;
+type ConditionIndex<'a> = &'a [(usize, String)];
 fn unpairable(read: &ScopeExplainDep) -> bool {
   read.binding.contains('@') || read.guard_evidence.iter().any(|guard| guard.binding.contains('@'))
 }
@@ -59,6 +62,10 @@ struct PathChange<'a> {
   change: Change,
   before: ReadList<'a>,
   after: ReadList<'a>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  before_condition: Option<&'a str>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  after_condition: Option<&'a str>,
 }
 
 // The opt-in compare path is not part of a normal scan.
@@ -66,6 +73,7 @@ struct PathChange<'a> {
 pub fn compare<'a>(
   before: &'a [ScopeExplain],
   after: &'a [ScopeExplain],
+  conditions: [ConditionIndex<'a>; 2],
 ) -> Result<ScopeDiff<'a>, &'static str> {
   let ([before], [after]) = (before, after) else {
     return Err(
@@ -86,6 +94,7 @@ pub fn compare<'a>(
   let before_unpaired = before.tracks.iter().chain(&before.does_not_track).any(unpairable);
   let after_unpaired = after.tracks.iter().chain(&after.does_not_track).any(unpairable);
   let mut changes = Vec::new();
+  let mut uncompared_predicates = Vec::new();
 
   // The explain payload already sorts each read list by path. Merge their
   // frontiers so the comparison doesn't build a second sorted index.
@@ -105,23 +114,31 @@ pub fn compare<'a>(
     if unpairable(first) || reads.any(unpairable) {
       continue;
     }
-    if let Some(change) = change_for(
+    let [old_condition, new_condition] = paired_conditions([old_tracks, new_tracks], conditions);
+    let (change, predicate_unknown) = change_for(
       old,
       new,
       before.analysis_complete && !before_unpaired,
       after.analysis_complete && !after_unpaired,
-    ) {
+      [old_condition, new_condition],
+    );
+    if predicate_unknown {
+      uncompared_predicates.push(path);
+    }
+    if let Some(change) = change {
       changes.push(PathChange {
         binding: &first.binding,
         property: first.property.as_deref(),
         change,
         before: old.into_iter().flatten().collect(),
         after: new.into_iter().flatten().collect(),
+        before_condition: old_condition,
+        after_condition: new_condition,
       });
     }
   }
   Ok(ScopeDiff {
-    schema_version: 1,
+    schema_version: 2,
     module_id: &after.module_id,
     kind: &after.kind,
     binding,
@@ -129,6 +146,7 @@ pub fn compare<'a>(
     after,
     unpaired_offset_paths: before_unpaired || after_unpaired,
     changes,
+    uncompared_predicates,
   })
 }
 
@@ -137,21 +155,32 @@ fn change_for(
   after: [&[ScopeExplainDep]; 2],
   before_complete: bool,
   after_complete: bool,
-) -> Option<Change> {
+  conditions: [Option<&str>; 2],
+) -> (Option<Change>, bool) {
   if includes_evidence(before, after) && includes_evidence(after, before) {
-    return None;
+    let [old, new] = conditions;
+    if let Some((old, new)) = old.zip(new) {
+      return ((old != new).then_some(Change::EvidenceChanged), false);
+    }
+    let guarded = before[0].iter().chain(after[0]).any(|read| {
+      read.guard_evidence.iter().any(|guard| guard.role == ReactiveGuardRole::BranchTest)
+    });
+    return (None, guarded);
   }
   let [before_tracked, _] = before;
   let [after_tracked, _] = after;
-  match (before_tracked.is_empty(), after_tracked.is_empty()) {
-    (true, false) => {
-      Some(if before_complete { Change::TrackingEvidenceAdded } else { Change::Unknown })
-    }
-    (false, true) => {
-      Some(if after_complete { Change::TrackingEvidenceRemoved } else { Change::Unknown })
-    }
-    _ => Some(Change::EvidenceChanged),
-  }
+  (
+    match (before_tracked.is_empty(), after_tracked.is_empty()) {
+      (true, false) => {
+        Some(if before_complete { Change::TrackingEvidenceAdded } else { Change::Unknown })
+      }
+      (false, true) => {
+        Some(if after_complete { Change::TrackingEvidenceRemoved } else { Change::Unknown })
+      }
+      _ => Some(Change::EvidenceChanged),
+    },
+    false,
+  )
 }
 
 /// Compare facts without byte offsets or wording; moving lines is not a dependency change.
@@ -171,6 +200,22 @@ fn includes_guards(left: &ScopeExplainDep, right: &ScopeExplainDep) -> bool {
       .iter()
       .any(|b| a.binding == b.binding && a.property == b.property && a.role == b.role)
   })
+}
+
+fn paired_conditions<'a>(
+  reads: [&[ScopeExplainDep]; 2],
+  indexes: [ConditionIndex<'a>; 2],
+) -> [Option<&'a str>; 2] {
+  let mut result = [None; 2];
+  for ((out, reads), index) in result.iter_mut().zip(reads).zip(indexes) {
+    if let [read] = reads {
+      *out = index
+        .iter()
+        .find(|(offset, _)| *offset == read.span.offset)
+        .map(|(_, value)| value.as_str());
+    }
+  }
+  result
 }
 
 impl ScopeDiff<'_> {
@@ -195,13 +240,20 @@ impl ScopeDiff<'_> {
     if self.unpaired_offset_paths {
       text.push_str("Paths with generated offset identities were not compared.\n");
     }
+    for path in &self.uncompared_predicates {
+      let _write =
+        writeln!(text, "{path}: predicate comparison unknown (unsupported or ambiguous)");
+    }
     if self.changes.is_empty() {
       text.push_str("No difference in comparable static evidence.\n");
     }
     for change in &self.changes {
       let property = change.property.map_or_else(String::new, |name| format!(".{name}"));
       let _write = writeln!(text, "{}{property}: {}", change.binding, change.change.label());
-      for (label, reads) in [("before", &change.before), ("after", &change.after)] {
+      for (label, reads, condition) in [
+        ("before", &change.before, change.before_condition),
+        ("after", &change.after, change.after_condition),
+      ] {
         if reads.is_empty() {
           let _write = writeln!(text, "  {label}: no modeled read");
         }
@@ -219,6 +271,9 @@ impl ScopeDiff<'_> {
               "; guard {}{property} at {}:{}",
               guard.binding, guard.span.line, guard.span.column
             );
+          }
+          if let Some(condition) = condition {
+            let _write = write!(text, "; branch {condition}");
           }
           text.push('\n');
         }
