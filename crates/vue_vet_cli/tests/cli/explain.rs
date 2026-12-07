@@ -143,7 +143,7 @@ fn explain_scope_answers_would_vue_rerun() {
       .get("summary")
       .and_then(Value::as_str)
       .is_some_and(|summary| summary.contains("no known reactive dependency")),
-    "scope explain must state Vue will not re-run: {stdout}"
+    "scope explain must describe the absence of known dependencies: {stdout}"
   );
   assert!(parsed.get("diagnostics").is_none(), "explain-scope must not emit a scan report");
 
@@ -208,5 +208,118 @@ fn explain_scope_rejects_unknown_queries() {
   assert!(
     stderr.contains("no tracking scope matched"),
     "stderr must say no scope matched: {stderr}"
+  );
+}
+
+#[test]
+#[expect(clippy::panic, reason = "malformed explain-scope JSON must fail the integration test")]
+fn explain_scope_distinguishes_hoisted_and_guarded_heatmap_reads() {
+  let source = concat!(
+    "<script setup lang=\"ts\">\r\n",
+    "import { computed, reactive } from 'vue';\r\n",
+    "const stats = reactive({ samples: 119, frameP95: 20 });\r\n",
+    "const eager = computed(() => {\r\n",
+    "  const frame = stats.frameP95;\r\n",
+    "  if (stats.samples < 120) return '采样中';\r\n",
+    "  return frame > 24 ? 'over budget' : 'smooth';\r\n",
+    "});\r\n",
+    "const guarded = computed(() => {\r\n",
+    "  const samples = stats.samples;\r\n",
+    "  if (samples < 120) return '采样中';\r\n",
+    "  return stats.frameP95 > 24 ? 'over budget' : 'smooth';\r\n",
+    "});\r\n</script>\r\n<template>{{ eager }} / {{ guarded }}</template>\r\n",
+  );
+  let project = TempProject::new("scope-branch-proof", source);
+  let path = project.source_path();
+  for (binding, reason, read_offset) in [
+    ("eager", "unconditional", source.find("stats.frameP95")),
+    ("guarded", "conditional", source.rfind("stats.frameP95")),
+  ] {
+    let output = run(&[
+      path.to_string_lossy().as_ref(),
+      "--no-cache",
+      "--explain-scope",
+      binding,
+      "--format",
+      "json",
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{binding}: {stdout}");
+    let Ok(parsed) = serde_json::from_str::<Value>(&stdout) else {
+      panic!("invalid JSON: {stdout}");
+    };
+    let Some(metric) = parsed.get("tracks").and_then(Value::as_array).and_then(|tracks| {
+      tracks.iter().find(|item| item.get("path").and_then(Value::as_str) == Some("stats.frameP95"))
+    }) else {
+      panic!("frameP95 not traced: {stdout}");
+    };
+    assert_eq!(metric.get("reason").and_then(Value::as_str), Some(reason), "{stdout}");
+    assert_eq!(
+      metric.pointer("/span/offset").and_then(Value::as_u64),
+      read_offset.map(|offset| offset as u64)
+    );
+    if binding == "guarded" {
+      assert_eq!(
+        metric.pointer("/guard_evidence/0/role").and_then(Value::as_str),
+        Some("early_exit")
+      );
+      assert_eq!(
+        metric.pointer("/guard_evidence/0/property").and_then(Value::as_str),
+        Some("samples")
+      );
+      assert_eq!(
+        metric.pointer("/guard_evidence/0/span/offset").and_then(Value::as_u64),
+        source.rfind("stats.samples").map(|offset| offset as u64)
+      );
+    } else {
+      assert!(metric.get("guard_evidence").is_none(), "{stdout}");
+    }
+  }
+}
+
+#[test]
+#[expect(clippy::panic, reason = "invalid CLI output must fail the integration test")]
+fn opaque_constructor_does_not_prove_dependency_absence() {
+  let source = concat!(
+    "<script setup>\r\n",
+    "import { computed, ref } from 'vue';\r\n",
+    "const state = ref(1);\r\n",
+    "class Snapshot { constructor() { this.value = state.value; } }\r\n",
+    "const opaque = computed(() => { const note = '🌱'; return new Snapshot(); });\r\n",
+    "const plain = computed(() => 1);\r\n",
+    "</script>\r\n<template>{{ opaque }} {{ plain }}</template>\r\n",
+  );
+  let project = TempProject::new("opaque-constructor", source);
+  let path = project.source_path();
+  let args = path.to_string_lossy();
+  let output = run(&[args.as_ref(), "--no-cache", "--explain-scope", "opaque", "--format", "json"]);
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  assert!(output.status.success(), "{stdout}");
+  let Ok(json) = serde_json::from_str::<Value>(&stdout) else { panic!("{stdout}") };
+  assert_eq!(json.get("analysis_complete").and_then(Value::as_bool), Some(false));
+  assert!(json.get("tracks").is_none(), "do not invent a concrete dependency: {stdout}");
+  assert_eq!(json.pointer("/evaluation_gaps/0/kind").and_then(Value::as_str), Some("constructor"));
+  assert_eq!(
+    json.pointer("/evaluation_gaps/0/span/offset").and_then(Value::as_u64),
+    source.find("new Snapshot()").map(|offset| offset as u64)
+  );
+  let output = run(&[args.as_ref(), "--no-cache", "--explain-scope", "opaque"]);
+  assert!(String::from_utf8_lossy(&output.stdout).contains("constructor at 5:"));
+  let output = run(&[args.as_ref(), "--no-cache", "--format", "json"]);
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  let Ok(json) = serde_json::from_str::<Value>(&stdout) else { panic!("{stdout}") };
+  let Some(diags) = json.get("diagnostics").and_then(Value::as_array) else { panic!("{stdout}") };
+  let absence: Vec<_> = diags
+    .iter()
+    .filter(|diag| {
+      diag.get("rule_id").and_then(Value::as_str)
+        == Some("vue-vet/reactivity/no-computed-without-dependency")
+    })
+    .collect();
+  assert_eq!(absence.len(), 1, "only the pure control may report absence: {stdout}");
+  assert_eq!(
+    absence.first().and_then(|diag| diag.pointer("/span/line")).and_then(Value::as_u64),
+    Some(6),
+    "{stdout}"
   );
 }

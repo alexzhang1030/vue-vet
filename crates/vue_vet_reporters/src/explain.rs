@@ -96,9 +96,20 @@ pub fn render_scope_explain_text(explain: &ScopeExplain) -> String {
       output.push_str(&dep.path);
       output.push_str(" — ");
       output.push_str(&dep.reason_label);
-      if !dep.guards.is_empty() {
-        output.push_str(" (guards: ");
-        output.push_str(&dep.guards.join(", "));
+      let _written = write!(output, " at {}:{}", dep.span.line, dep.span.column);
+      if !dep.guard_evidence.is_empty() {
+        output.push_str(" (guard reads: ");
+        for (index, guard) in dep.guard_evidence.iter().enumerate() {
+          if index > 0 {
+            output.push_str(", ");
+          }
+          output.push_str(&guard.binding);
+          if let Some(property) = &guard.property {
+            output.push('.');
+            output.push_str(property);
+          }
+          let _written = write!(output, " at {}:{}", guard.span.line, guard.span.column);
+        }
         output.push(')');
       }
       output.push('\n');
@@ -112,6 +123,13 @@ pub fn render_scope_explain_text(explain: &ScopeExplain) -> String {
       output.push_str(" — ");
       output.push_str(&dep.reason_label);
       output.push('\n');
+    }
+  }
+  if !explain.evaluation_gaps.is_empty() {
+    output.push_str("\nunknown evaluation:\n");
+    for gap in &explain.evaluation_gaps {
+      let _written =
+        writeln!(output, "  - {} at {}:{}", gap.kind.label(), gap.span.line, gap.span.column);
     }
   }
   if !explain.uncertain.is_empty() {
@@ -191,6 +209,13 @@ pub fn render_scope_explain_markdown(explain: &ScopeExplain) -> String {
       output.push_str(&dep.path);
       output.push_str("` — ");
       output.push_str(&dep.reason_label);
+    }
+  }
+  if !explain.evaluation_gaps.is_empty() {
+    output.push_str("\n\n**Unknown evaluation**");
+    for gap in &explain.evaluation_gaps {
+      let _written =
+        write!(output, "\n- {} at {}:{}", gap.kind.label(), gap.span.line, gap.span.column);
     }
   }
   if !explain.uncertain.is_empty() {
@@ -406,9 +431,11 @@ mod tests {
         reason_label: "not tracked (outside active tracking: then/nextTick/callback)".into(),
         span: SourceSpan { offset: 12, length: 5, line: 3, column: 3 },
         guards: Vec::new(),
+        guard_evidence: Vec::new(),
       }],
       uncertain: vec!["maybeRoot".into()],
       unknown_calls: Vec::new(),
+      evaluation_gaps: Vec::new(),
       follow_truncated: false,
       analysis_complete: true,
     };

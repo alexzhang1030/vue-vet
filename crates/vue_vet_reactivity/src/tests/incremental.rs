@@ -801,3 +801,134 @@ fn unused_factory_does_not_skip_when_known_import_is_present() {
     report.stats
   );
 }
+
+#[test]
+fn retained_sparse_edits_preserve_reuse_counts_and_invalidate_changed_membership() {
+  use vue_vet_core::ModuleId;
+  let source = |index: usize, value: usize| {
+    ModuleSource::standalone(
+      format!("module-{index:02}.ts"),
+      format!("import {{ ref }} from 'vue'; export const value{index} = ref({value});"),
+      "ts",
+      ScriptKind::Script,
+    )
+  };
+  let modules = (0..64).map(|index| source(index, index)).collect::<Vec<_>>();
+  let mut state = ModuleTraceState::default();
+  let options = retain_options();
+  let first = trace_modules_incremental_with_options(&modules, &[], &options, &mut state);
+  assert!(first.issues.is_empty());
+
+  let edit = trace_modules_incremental_with_options(&[source(32, 320)], &[], &options, &mut state);
+  assert!(edit.issues.is_empty());
+  assert_eq!(edit.stats.reused_graphs, 63);
+  assert!(!edit.stats.export_resolve_ran);
+  assert_eq!(edit.stats.cached_modules_merged, 0);
+  assert_eq!(edit.modules.len(), 1);
+
+  // Equal live counts are not enough: replace one retained id with another
+  // so the ordered comparison must reject the old linking snapshot.
+  let deleted = ModuleId::from("module-00.ts");
+  let missing = ModuleId::from("does-not-exist.ts");
+  let replacement = source(64, 64);
+  let replace_opts = TraceModulesOptions {
+    drop_module_ids: BTreeSet::from([deleted.clone(), missing]),
+    ..retain_options()
+  };
+  let replaced = trace_modules_incremental_with_options(
+    std::slice::from_ref(&replacement),
+    &[],
+    &replace_opts,
+    &mut state,
+  );
+  assert!(replaced.issues.is_empty());
+  assert!(replaced.stats.export_resolve_ran);
+  assert_eq!(replaced.stats.reused_graphs, 63);
+  assert_eq!(state.cached_module_ids().count(), 64);
+  assert!(state.cached_reactivity(&deleted).is_none());
+  assert!(state.cached_reactivity(&replacement.id).is_some());
+
+  // Bad producer input is neither silently reused nor left in the universe.
+  let invalid = ModuleSource::standalone("module-32.ts", "const = ;", "ts", ScriptKind::Script);
+  let bad = trace_modules_incremental_with_options(
+    std::slice::from_ref(&invalid),
+    &[],
+    &options,
+    &mut state,
+  );
+  assert_eq!(bad.issues.len(), 1);
+  assert_eq!(bad.stats.reused_graphs, 63);
+  assert!(state.cached_source(&invalid.id).is_none());
+  assert_eq!(state.cached_module_ids().count(), 63);
+}
+
+#[test]
+fn retained_linking_revalidates_after_a_failed_input_evicts_its_cached_entry() {
+  let source = |id: &str, script| ModuleSource::standalone(id, script, "ts", ScriptKind::Script);
+  let left = source("left.ts", "export const left = 1;");
+  let right = source("right.ts", "export const right = 1;");
+  let options = retain_options();
+  let mut state = ModuleTraceState::default();
+  let initial = trace_modules_incremental_with_options(&[left, right], &[], &options, &mut state);
+  assert!(initial.issues.is_empty());
+
+  // A failed phase-one input was absent from the comparison, so the old
+  // linking snapshot may still be in use even after its final entry is gone.
+  let invalid = source("right.ts", "const = ;");
+  let bad = trace_modules_incremental_with_options(&[invalid], &[], &options, &mut state);
+  assert_eq!(bad.stats.phase_one_failed, 1);
+  assert!(!bad.stats.export_resolve_ran);
+  assert_eq!(state.cached_module_ids().count(), 1);
+
+  // There is no explicit drop in the next pass. The stale archived member
+  // must still force a linking miss even though the edited surface matches.
+  let left_edit = source("left.ts", "export const left = 2;");
+  let repaired = trace_modules_incremental_with_options(&[left_edit], &[], &options, &mut state);
+  assert!(repaired.issues.is_empty());
+  assert!(repaired.stats.export_resolve_ran);
+  assert_eq!(state.cached_module_ids().count(), 1);
+
+  let next = source("left.ts", "export const left = 3;");
+  let reused = trace_modules_incremental_with_options(&[next], &[], &options, &mut state);
+  assert!(reused.issues.is_empty());
+  assert!(!reused.stats.export_resolve_ran);
+  assert_eq!(reused.stats.cached_modules_merged, 0);
+}
+
+#[test]
+fn sparse_silent_count_excludes_newly_emitted_cached_consumers() {
+  // The dirty set is small but the producer's export changes the consumer
+  // plan. That emitted consumer must not also be counted as silently reused.
+  let mut modules = (0..64)
+    .map(|index| {
+      ModuleSource::standalone(
+        format!("unchanged-{index:02}.ts"),
+        format!("import {{ ref }} from 'vue'; export const v{index} = ref(1);"),
+        "ts",
+        ScriptKind::Script,
+      )
+    })
+    .collect::<Vec<_>>();
+  let producer = |script| ModuleSource::standalone("producer.ts", script, "ts", ScriptKind::Script);
+  modules.push(producer("export const value = 1;"));
+  modules.push(ModuleSource::standalone(
+    "consumer.ts",
+    "import { computed } from 'vue'; import { value } from './producer'; export const result = computed(() => value.value);",
+    "ts", ScriptKind::Script,
+  ));
+  let links = [ModuleLink {
+    from: "consumer.ts".into(),
+    specifier: "./producer".into(),
+    to: "producer.ts".into(),
+  }];
+  let mut state = ModuleTraceState::default();
+  let options = retain_options();
+  let first = trace_modules_incremental_with_options(&modules, &links, &options, &mut state);
+  assert!(first.issues.is_empty());
+  let patch = producer("import { ref } from 'vue'; export const value = ref(1);");
+  let second = trace_modules_incremental_with_options(&[patch], &links, &options, &mut state);
+  assert!(second.issues.is_empty());
+  assert!(second.modules.iter().any(|module| module.id.as_str() == "consumer.ts"));
+  assert_eq!(second.stats.reused_graphs, 64);
+  assert_eq!(state.cached_module_ids().count(), 66);
+}

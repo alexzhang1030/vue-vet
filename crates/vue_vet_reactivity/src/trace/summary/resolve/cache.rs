@@ -24,6 +24,9 @@ pub struct ModuleTraceState {
   pub(super) entries: BTreeMap<ModuleId, CachedModuleTrace>,
   /// Last export/provide/seed fixed-point inputs and outputs.
   pub(super) linking: Option<CachedLinkingSnapshot>,
+  /// Exactly the same module ids and linking surfaces as the archived summaries.
+  /// Cleared before changing the entries or archive; only restored after validation.
+  pub(super) entries_match_linking: bool,
 }
 
 impl ModuleTraceState {
@@ -42,6 +45,15 @@ impl ModuleTraceState {
   #[must_use]
   pub fn cached_reactivity(&self, id: &ModuleId) -> Option<&ModuleReactivity> {
     self.entries.get(id).map(|entry| &entry.reactivity)
+  }
+
+  pub(super) fn refresh_entries_match_linking(&mut self) {
+    self.entries_match_linking = self.linking.as_ref().is_some_and(|cached| {
+      self.entries.len() == cached.summaries.len()
+        && self.entries.iter().zip(&cached.summaries).all(|((id, entry), (prev_id, prev))| {
+          id == prev_id && linking_surface_eq(&entry.summary, prev)
+        })
+    });
   }
 
   /// Cached module ids in deterministic map order.
@@ -164,18 +176,21 @@ pub(super) fn linking_live_surfaces_match(
         seen += 1;
       }
     }
+    LiveScope::Retain { drop } if drop.is_empty() && state.entries_match_linking => return true,
     LiveScope::Retain { drop } => {
-      for (id, entry) in &state.entries {
-        if drop.contains(id) || this_pass.contains_key(id) {
-          continue;
+      // The dirty entries were compared above. Both remaining maps are in
+      // module-id order, so compare them in one pass instead of performing
+      // a tree lookup for every unchanged module on every leaf edit.
+      let mut live =
+        state.entries.iter().filter(|(id, _)| !drop.contains(*id) && !this_pass.contains_key(*id));
+      let mut previous = cached.summaries.iter().filter(|(id, _)| !this_pass.contains_key(*id));
+      loop {
+        match (live.next(), previous.next()) {
+          (Some((id, entry)), Some((old_id, old)))
+            if id == old_id && linking_surface_eq(&entry.summary, old) => {}
+          (None, None) => return true,
+          _ => return false,
         }
-        let Some(prev) = cached.summaries.get(id) else {
-          return false;
-        };
-        if !linking_surface_eq(&entry.summary, prev) {
-          return false;
-        }
-        seen += 1;
       }
     }
   }
@@ -267,6 +282,26 @@ pub(super) fn count_cached_silent(
         !input_ids.contains(id) && !present.contains(id) && state.entries.contains_key(*id)
       })
       .count(),
+    // With a small dirty set, count the *excluded* cached ids rather than
+    // visiting all of the retained universe. Each id belongs to at most one
+    // bucket below: dropped, input, or emitted from cache/seed work.
+    LiveScope::Retain { drop }
+      if drop.len().saturating_add(input_ids.len()).saturating_add(present.len())
+        <= state.entries.len() / 4 =>
+    {
+      let dropped = drop.iter().filter(|id| state.entries.contains_key(*id)).count();
+      let touched = input_ids
+        .iter()
+        .filter(|id| !drop.contains(**id) && state.entries.contains_key(**id))
+        .count();
+      let emitted = present
+        .iter()
+        .filter(|id| {
+          !drop.contains(**id) && !input_ids.contains(*id) && state.entries.contains_key(**id)
+        })
+        .count();
+      state.entries.len() - (dropped + touched + emitted)
+    }
     LiveScope::Retain { drop } => state
       .entries
       .keys()
@@ -281,6 +316,22 @@ pub(super) fn retain_live_entries(
   keep: &BTreeSet<ModuleId>,
   state: &mut ModuleTraceState,
 ) {
+  // Only deleted ids and failed/rejected input ids can leave a retained
+  // universe. For sparse changes, remove them directly; dense retention
+  // still uses the single ordered sweep below.
+  if let LiveScope::Retain { drop } = scope
+    && drop.len().saturating_add(unique.len()) <= state.entries.len() / 4
+  {
+    for id in drop {
+      state.entries.remove(id);
+    }
+    for module in unique {
+      if !keep.contains(&module.id) {
+        state.entries.remove(&module.id);
+      }
+    }
+    return;
+  }
   let input_ids: BTreeSet<&ModuleId> = unique.iter().map(|module| &module.id).collect();
   state.entries.retain(|module_id, _| match scope {
     LiveScope::InputOnly => keep.contains(module_id),

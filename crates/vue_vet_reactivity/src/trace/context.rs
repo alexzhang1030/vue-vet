@@ -15,7 +15,7 @@ use oxc_ast::{
 };
 use oxc_semantic::NodeId;
 use oxc_span::Span;
-use vue_vet_core::ScriptKind;
+use vue_vet_core::{ScriptKind, TrackingEvaluationGapKind};
 
 use super::{expr, kinds::resolved_vue_callee};
 
@@ -379,6 +379,7 @@ pub(super) struct ScopeNodeIndex {
   members: BTreeMap<NodeId, Vec<OwnedNode>>,
   idents: BTreeMap<NodeId, Vec<OwnedNode>>,
   calls: BTreeMap<NodeId, Vec<OwnedNode>>,
+  evaluation_gaps: BTreeMap<NodeId, Vec<(Span, TrackingEvaluationGapKind)>>,
   writes: BTreeMap<NodeId, Vec<NodeId>>,
 }
 
@@ -391,6 +392,7 @@ impl ScopeNodeIndex {
     let mut idents: BTreeMap<NodeId, Vec<OwnedNode>> = BTreeMap::new();
     let mut calls: BTreeMap<NodeId, Vec<OwnedNode>> = BTreeMap::new();
     let mut writes: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    let mut evaluation_gaps: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for (node_id, node) in semantic.nodes().iter_enumerated() {
       match node.kind() {
         AstKind::StaticMemberExpression(member) => {
@@ -426,10 +428,16 @@ impl ScopeNodeIndex {
             writes.entry(owner).or_default().push(node_id);
           }
         }
-        _ => {}
+        kind => {
+          if let Some((span, gap)) = unmodeled_evaluation(kind)
+            && let Some(owner) = tracking_sync_owner(semantic, node_id, imported_bindings)
+          {
+            evaluation_gaps.entry(owner).or_default().push((span, gap));
+          }
+        }
       }
     }
-    Self { members, idents, calls, writes }
+    Self { members, idents, calls, evaluation_gaps, writes }
   }
 
   pub(super) fn members(&self, scope_id: NodeId) -> &[OwnedNode] {
@@ -440,12 +448,31 @@ impl ScopeNodeIndex {
     self.idents.get(&scope_id).map_or(&[], Vec::as_slice)
   }
 
+  pub(super) fn has_evaluation_gaps(&self) -> bool {
+    !self.evaluation_gaps.is_empty()
+  }
+
+  pub(super) fn evaluation_gaps(&self, scope: NodeId) -> &[(Span, TrackingEvaluationGapKind)] {
+    self.evaluation_gaps.get(&scope).map_or(&[], Vec::as_slice)
+  }
+
   pub(super) fn calls(&self, scope_id: NodeId) -> &[OwnedNode] {
     self.calls.get(&scope_id).map_or(&[], Vec::as_slice)
   }
 
   pub(super) fn writes(&self, scope_id: NodeId) -> &[NodeId] {
     self.writes.get(&scope_id).map_or(&[], Vec::as_slice)
+  }
+}
+
+fn unmodeled_evaluation(kind: AstKind<'_>) -> Option<(Span, TrackingEvaluationGapKind)> {
+  use vue_vet_core::TrackingEvaluationGapKind::{Constructor, Iterator, Spread, TaggedTemplate};
+  match kind {
+    AstKind::NewExpression(node) => Some((node.span, Constructor)),
+    AstKind::TaggedTemplateExpression(node) => Some((node.span, TaggedTemplate)),
+    AstKind::SpreadElement(node) => Some((node.span, Spread)),
+    AstKind::ForOfStatement(node) => Some((oxc_span::GetSpan::span(&node.right), Iterator)),
+    _ => None,
   }
 }
 

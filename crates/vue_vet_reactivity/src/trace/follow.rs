@@ -19,11 +19,13 @@ use oxc_ast::{
   ast::{Expression, IdentifierReference},
 };
 use oxc_semantic::{NodeId, Semantic};
+use oxc_span::Span;
 
 use super::context::{ScopeNodeIndex, is_sync_hof_at_arg, tracking_context_owner};
 use super::expr::peel_parens;
 use super::kinds::{identifier_reference_is_unresolved, resolved_vue_callee};
-use vue_vet_core::ScriptKind;
+use super::reads::ScopeIrIndex;
+use vue_vet_core::{ScriptKind, TrackingEvaluationGapKind};
 
 /// Max hops when following same-file zero-arg helpers from a tracking scope.
 /// Vue tracks sync reads inside callees; we under-approx with a small bound.
@@ -261,6 +263,7 @@ pub(super) fn is_async_or_generator_function(
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct AnalysisGaps {
   pub unknown_calls: Vec<String>,
+  pub evaluation_gaps: Vec<(Span, TrackingEvaluationGapKind)>,
   pub truncated: bool,
 }
 
@@ -269,6 +272,7 @@ impl AnalysisGaps {
     let mut calls = BTreeSet::from_iter(std::mem::take(&mut self.unknown_calls));
     calls.extend(other.unknown_calls);
     self.unknown_calls = calls.into_iter().collect();
+    self.evaluation_gaps.extend(other.evaluation_gaps);
     self.truncated |= other.truncated;
   }
 }
@@ -283,11 +287,12 @@ impl AnalysisGaps {
 pub(super) fn collect_analysis_gaps(
   semantic: &Semantic<'_>,
   index: &FileTraceIndex,
+  ir: &ScopeIrIndex,
   scope_id: NodeId,
   imported_bindings: &BTreeMap<String, (String, String)>,
 ) -> AnalysisGaps {
   let mut unknown = BTreeSet::new();
-  let mut truncated = false;
+  let mut gaps = AnalysisGaps::default();
   let mut done = BTreeSet::new();
   let mut stack = BTreeSet::from([scope_id]);
   collect_analysis_gaps_walk(
@@ -299,9 +304,14 @@ pub(super) fn collect_analysis_gaps(
     &mut done,
     &mut stack,
     &mut unknown,
-    &mut truncated,
+    &mut gaps,
   );
-  AnalysisGaps { unknown_calls: unknown.into_iter().collect(), truncated }
+  if index.nodes().has_evaluation_gaps() {
+    let mut visited_depth = BTreeMap::new();
+    collect_evaluation_gaps(semantic, index, ir, scope_id, 0, &mut visited_depth, &mut gaps);
+  }
+  gaps.unknown_calls = unknown.into_iter().collect();
+  gaps
 }
 
 #[expect(
@@ -317,7 +327,7 @@ fn collect_analysis_gaps_walk(
   done: &mut BTreeSet<NodeId>,
   stack: &mut BTreeSet<NodeId>,
   unknown: &mut BTreeSet<String>,
-  truncated: &mut bool,
+  gaps: &mut AnalysisGaps,
 ) {
   if !done.insert(scope_id) {
     return;
@@ -327,7 +337,7 @@ fn collect_analysis_gaps_walk(
       continue;
     }
     if depth >= MAX_LOCAL_CALLEE_FOLLOW_DEPTH || stack.contains(&callee.id) {
-      *truncated = true;
+      gaps.truncated = true;
       continue;
     }
     stack.insert(callee.id);
@@ -340,7 +350,7 @@ fn collect_analysis_gaps_walk(
       done,
       stack,
       unknown,
-      truncated,
+      gaps,
     );
     stack.remove(&callee.id);
   }
@@ -352,6 +362,42 @@ fn collect_analysis_gaps_walk(
       continue;
     };
     record_call_gaps(semantic, call, imported_bindings, unknown);
+  }
+}
+
+fn collect_evaluation_gaps(
+  semantic: &Semantic<'_>,
+  index: &FileTraceIndex,
+  ir: &ScopeIrIndex,
+  scope: NodeId,
+  depth: u32,
+  visited_depth: &mut BTreeMap<NodeId, u32>,
+  gaps: &mut AnalysisGaps,
+) {
+  if visited_depth.get(&scope).is_some_and(|seen| *seen <= depth) {
+    return;
+  }
+  visited_depth.insert(scope, depth);
+  gaps.evaluation_gaps.extend(
+    index
+      .nodes()
+      .evaluation_gaps(scope)
+      .iter()
+      .copied()
+      .filter(|(span, _)| !ir.is_after_direct_await(scope, span.start)),
+  );
+  if depth >= MAX_LOCAL_CALLEE_FOLLOW_DEPTH {
+    return;
+  }
+  for callee in index.callees().for_scope(scope) {
+    if !callee.call_outside
+      && callee.call_sites.iter().any(|site| {
+        let AstKind::CallExpression(call) = semantic.nodes().kind(*site) else { return false };
+        !ir.is_after_direct_await(scope, call.span.start)
+      })
+    {
+      collect_evaluation_gaps(semantic, index, ir, callee.id, depth + 1, visited_depth, gaps);
+    }
   }
 }
 

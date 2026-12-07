@@ -17,9 +17,9 @@ Related: [architecture](./architecture.md),
   not execute components, effects, or Proxies for product analysis; runtime is
   an **oracle** for tests only (`just oracle*` recipes).
 - Prefer **under-approximation + quiet failure** over inventing edges. Tracking
-  scopes record `unknown_calls` / `follow_truncated` / `uncertain_accesses`;
-  absence rules and Explain `analysis_complete` require those to be empty
-  before claiming Vue will not re-run.
+  scopes record `unknown_calls`, `follow_truncated`, `uncertain_accesses` and
+  `evaluation_gaps`. Absence rules and Explain share one coverage predicate.
+  Even an empty gap list only describes modeled coverage.
 - Keep Vue Vet-owned serializable contracts independent of Oxc and Vize types.
   Contract identity is `REACTIVITY_GRAPH_VERSION` (`vue_vet_core`); cache
   identity is `RULESET_VERSION` (`crates/vue_vet_cache/src/lib.rs`). Contract
@@ -37,6 +37,34 @@ Related: [architecture](./architecture.md),
   LSP hover (`file:@offset`), MCP `vue_vet_explain_scope`, and the thin
   `editors/vscode` host. All return the same one-line verdict.
 
+### Reading branch evidence
+
+In `--explain-scope`, the read span identifies the exact source access and
+`guard_evidence` records the reactive guard reads, their source spans, and their
+roles. A same-body local `const` initialized by a direct reactive member read
+can feed a predicate; the evidence points to the initializer, not the alias. A conditional read can have no reactive guard evidence, for
+example with
+an ordinary boolean guard. `unconditional` means no **modeled** guard was found,
+not a guarantee about every JavaScript execution. Guard sites do not claim
+predicate polarity, branch frequency, or recomputation counts.
+
+An occurrence in each sibling arm is not enough to erase a guard: the other
+occurrence may be behind a nested condition, early return, await, or pause.
+The suppression uses resolved symbol identity plus a bounded structural
+reachability witness from arm entry. Unsupported forms keep the guard. Runtime
+measurements remain test oracles, not a runtime API.
+
+### Implicit-evaluation gaps
+
+Constructors, tagged-template invocations, spread, and `for…of` may execute
+unfollowed JS in an active tracking scope, even when the scope has no visible
+reactive read. Record exact sites as gaps, not inferred subscriptions. The file
+index assigns these sites to their sync owners; followed helpers contribute
+gaps with their original locations. Deferred callbacks and sites after a
+direct, unconditional await statement do not add these gaps. Do not extend
+this into an all-JS proof; ordinary property getters or other language forms
+can still hide unmodeled work.
+
 ## What "complete" means
 
 Completeness is coverage of **in-scope** Vue synchronous tracking semantics for
@@ -50,7 +78,7 @@ and general alias analysis stay **out of scope** and do not block complete
 | A1 Bindings | Which locals are reactive, with what kind? | complete | Vue primitives, aliases, `#imports` / bare auto-import allowlist, `defineModel`, Vue Macros `defineModels` destructure → `ModelRef`, `defineProps` (object and 3.5 destructure → Reactive), `withDefaults`, `storeToRefs`, `useRoute` / `useRouter`, `unref` / `toValue`, module seeds, `Factory(Ref\|Reactive)` returns from body / `.d.ts`, `.d.ts` object-bag returns, typed `Ref` / `ComputedRef` parameters and declarators, `useI18n` ambient | whole-object `const models = defineModels()` quiet |
 | A2 Scopes | Which regions perform tracking? | complete | effects, computed getter / `{ get, set }`, identifier getters (`computed(load)`, `render: renderFn`), watch sources (callback outside), `effectScope.run` with provenance, Render bodies; bounded same-file zero-arg helper follow (depth ≤ 2) for reads / uncertain / writes / `assignment_only` | cross-file / async / args / method callees are `unknown_calls` |
 | A3 Reads | Which reactive reads occur, with what path? | complete | `.value`, members, `bag.field`, sync Array / String / `Array.from` / `JSON.parse` HOF callbacks, watch ref `.value`, bare `watch(reactive)` deep root `*`, peeled sources, compound / update writes, instance writes, HOF / `toValue` getter writes | — |
-| A4 Conditions | Under which conditions is a read demandable? | complete | if / early-exit / ternary / short-circuit / switch guard roles; all-path same `(binding, property)` → no BranchTest (`trace/branch_hygiene.rs`); followed helper reads inherit caller guards | further control-flow depth is out of charter |
+| A4 Conditions | Under which conditions is a read demandable? | complete | if / early-exit / ternary / short-circuit / switch guard roles; drop BranchTest only with a reached, same-symbol read witness in each arm; non-reactive conditions still gate reads; followed helper reads inherit caller guards | further control-flow depth is out of charter |
 | A5 Boundaries | Where does sync tracking end? | complete | after-await; pause / enable / resetTracking windows (including inside followed helpers, leaking past the call); nested `then` / `nextTick` outside; watch callback outside | — |
 | A6 Modules | How do composables and exports seed consumers? | complete | composable bags, Factory, ValueBag, ComponentFactory, ExternalImport, `#nuxt-imports` seeds; policy algebra below; `ForwardReturn`; provide/inject unique-key index; static `:prop` edges | whole-object `v-bind` quiet; `#imports` virtual without body quiet |
 | A7 Contract | Is the graph versioned, deterministic, multi-consumer stable? | complete | versioned graph; deterministic sort; `property` / `to_path`; `{module}:{name}@{offset}` `to_id`; lost-notification `source_views` / `notification_bypasses` | — |
@@ -184,6 +212,6 @@ capability-gated).
 
 ## History
 
-Per-version contract refinements (v22–v41), the 2026-07 reorientation from A4
+Per-version contract refinements (v22–v43), the 2026-07 reorientation from A4
 depth to A1/A3 breadth, and the dated decision log live in `git log` for this
 file and in the tracker issues; they are not restated here.

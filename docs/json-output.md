@@ -504,7 +504,7 @@ Unknown queries are operational failures (exit 2).
   "callee": "computed",
   "binding": "label",
   "span": { "offset": 48, "length": 24, "line": 3, "column": 15 },
-  "summary": "`label` has no known reactive dependency — Vue will not re-run it when state changes",
+  "summary": "`label` has no known reactive dependency in the analyzed scope",
   "tracks": [],
   "does_not_track": [],
   "uncertain": []
@@ -513,11 +513,21 @@ Unknown queries are operational failures (exit 2).
 
 - `tracks` — dependency paths that participate in tracking (`unconditional` /
   `conditional`), each with `path`, `reason`, `reason_label`, `span`, optional
-  `guards`.
+  `guards` (display paths), and optional `guard_evidence` (reactive guard
+  reads with `binding`, optional `property`, `role`, and `span`). For a direct local constant snapshot, the span is the
+  original access that feeds the guard, not the alias use. A plain
+  condition may make a read conditional without adding any reactive guard.
+  `unconditional` means no modeled control-flow guard, not a claim about
+  unmodeled execution or getter run counts.
 - `does_not_track` — reads that do **not** establish tracking (`after_await`,
   `outside_tracking`).
 - `uncertain` — soft `maybe:` roots that were not classified as known bindings.
-- `summary` — one-line human/agent verdict.
+- `evaluation_gaps` — optional source-located sites that can execute
+  unmodeled code during tracking: `constructor`, `tagged_template`,
+  `spread`, or `iterator`. Each has a `kind` and `span`. A gap neither
+  invents a dependency nor lets absence rules conclude there is none.
+- `summary` — one-line human/agent verdict. `analysis_complete` signals no
+  known gaps in the bounded tracer, not whole-program reachability.
 
 Text mode prints the same fields as a short header (`tracking scope`, module,
 kind, summary, tracks / does not track lists).

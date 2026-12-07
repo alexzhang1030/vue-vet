@@ -524,6 +524,7 @@ mod tests {
       does_not_track: Vec::new(),
       uncertain: Vec::new(),
       unknown_calls: Vec::new(),
+      evaluation_gaps: Vec::new(),
       follow_truncated: false,
       analysis_complete: true,
     };

@@ -96,7 +96,7 @@ impl Rule for PreferComputed {
 }
 
 const fn scope_coverage_complete(scope: &vue_vet_core::TrackingScopeFact) -> bool {
-  scope.unknown_calls.is_empty() && scope.uncertain_accesses.is_empty() && !scope.follow_truncated
+  scope.coverage_complete()
 }
 
 fn target_is_ordinary_owned_ref(block: &ScriptBlockFacts, write: &ReactiveWriteFact) -> bool {

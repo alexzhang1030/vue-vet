@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oxc_ast::{
   AstKind,
-  ast::{Argument, Expression, FunctionBody, IdentifierReference, Statement},
+  ast::{
+    Argument, BindingPattern, Expression, FunctionBody, IdentifierReference, Statement,
+    VariableDeclarationKind,
+  },
 };
 use oxc_semantic::{NodeId, Semantic};
 use oxc_span::{GetSpan, Span};
@@ -400,22 +403,90 @@ fn identifier_is_member_object(semantic: &oxc_semantic::Semantic<'_>, ident_id: 
   }
 }
 
-fn push_guards_in_span(
-  guards: &mut Vec<RawGuard>,
+/// Control flow can gate a read even if its predicate is not a Vue dependency.
+#[derive(Default)]
+struct PathGuards {
+  conditional: bool,
+  reactive: Vec<RawGuard>,
+}
+
+fn push_guard_reads(
+  semantic: &Semantic<'_>,
+  guards: &mut PathGuards,
   reads: &[RawReactiveRead],
-  span: Span,
+  predicate: &Expression<'_>,
   role: ReactiveGuardRole,
 ) {
-  for read in reads.iter().filter(|read| span_contains(span, read.span) && !read.outside_tracking) {
-    if !guards.iter().any(|guard| {
+  guards.conditional = true;
+  let mut aliases = Vec::new();
+  collect_guard_inputs(semantic, predicate, &mut aliases);
+  let predicate_span = predicate.span();
+  for read in reads.iter().filter(|read| {
+    !read.outside_tracking
+      && (span_contains(predicate_span, read.span)
+        || (read.caller_hops.is_empty() && aliases.contains(&read.span)))
+  }) {
+    if !guards.reactive.iter().any(|guard| {
       guard.read.binding == read.binding
         && guard.read.property == read.property
-        && guard.read.span.start == read.span.start
-        && guard.read.span.end == read.span.end
+        && guard.read.span == read.span
     }) {
-      guards.push(RawGuard { read: read.clone(), role });
+      guards.reactive.push(RawGuard { read: read.clone(), role });
     }
   }
+}
+
+/// A local constant snapshot can feed a predicate without a second Vue read.
+/// Follow only a direct, static member initializer in the same function body.
+/// The evidence stays at the original reactive access, not the alias reference.
+fn collect_guard_inputs(semantic: &Semantic<'_>, expr: &Expression<'_>, spans: &mut Vec<Span>) {
+  match expr {
+    Expression::BinaryExpression(binary) => {
+      collect_guard_inputs(semantic, &binary.left, spans);
+      collect_guard_inputs(semantic, &binary.right, spans);
+    }
+    Expression::LogicalExpression(logical) => {
+      collect_guard_inputs(semantic, &logical.left, spans);
+      collect_guard_inputs(semantic, &logical.right, spans);
+    }
+    Expression::UnaryExpression(unary) => collect_guard_inputs(semantic, &unary.argument, spans),
+    Expression::ParenthesizedExpression(paren) => {
+      collect_guard_inputs(semantic, &paren.expression, spans);
+    }
+    Expression::Identifier(reference) => {
+      if let Some(span) = guard_snapshot_read(semantic, reference) {
+        spans.push(span);
+      }
+    }
+    _ => {}
+  }
+}
+
+fn guard_snapshot_read(
+  semantic: &Semantic<'_>,
+  reference: &IdentifierReference<'_>,
+) -> Option<Span> {
+  let symbol = semantic.scoping().get_reference(reference.reference_id.get()?).symbol_id()?;
+  let declarator_id = symbol_declaration_site_decl(semantic, symbol)?;
+  let AstKind::VariableDeclarator(declarator) = semantic.nodes().kind(declarator_id) else {
+    return None;
+  };
+  if declarator.kind != VariableDeclarationKind::Const
+    || !matches!(declarator.id, BindingPattern::BindingIdentifier(_))
+    || declarator.span.end > reference.span.start
+    || !matches!(
+      semantic.nodes().parent_kind(semantic.nodes().parent_id(declarator_id)),
+      AstKind::FunctionBody(_)
+    )
+    || innermost_function_id(semantic, declarator_id)
+      != innermost_function_id(semantic, reference.node_id.get())
+  {
+    return None;
+  }
+  let Expression::StaticMemberExpression(member) = declarator.init.as_ref()? else {
+    return None;
+  };
+  (!member.optional && member.object.get_identifier_reference().is_some()).then_some(member.span)
 }
 
 fn is_early_return(statement: &Statement<'_>) -> bool {
@@ -430,10 +501,11 @@ fn is_early_return(statement: &Statement<'_>) -> bool {
 }
 
 fn collect_prefix_early_exits(
+  semantic: &Semantic<'_>,
   statements: &[Statement<'_>],
   read_start: u32,
   reads: &[RawReactiveRead],
-  guards: &mut Vec<RawGuard>,
+  guards: &mut PathGuards,
 ) {
   for statement in statements {
     if statement.span().start >= read_start {
@@ -447,18 +519,18 @@ fn collect_prefix_early_exits(
           && guard.alternate.is_none()
           && is_early_return(&guard.consequent) =>
       {
-        push_guards_in_span(guards, reads, guard.test.span(), ReactiveGuardRole::EarlyExit);
+        push_guard_reads(semantic, guards, reads, &guard.test, ReactiveGuardRole::EarlyExit);
       }
       Statement::BlockStatement(block) => {
-        collect_prefix_early_exits(&block.body, read_start, reads, guards);
+        collect_prefix_early_exits(semantic, &block.body, read_start, reads, guards);
       }
       Statement::TryStatement(try_statement) => {
-        collect_prefix_early_exits(&try_statement.block.body, read_start, reads, guards);
+        collect_prefix_early_exits(semantic, &try_statement.block.body, read_start, reads, guards);
         if let Some(handler) = &try_statement.handler {
-          collect_prefix_early_exits(&handler.body.body, read_start, reads, guards);
+          collect_prefix_early_exits(semantic, &handler.body.body, read_start, reads, guards);
         }
         if let Some(finalizer) = &try_statement.finalizer {
-          collect_prefix_early_exits(&finalizer.body, read_start, reads, guards);
+          collect_prefix_early_exits(semantic, &finalizer.body, read_start, reads, guards);
         }
       }
       _ => {}
@@ -472,11 +544,11 @@ fn path_guards(
   body: Option<&FunctionBody<'_>>,
   reads: &[RawReactiveRead],
   read: &RawReactiveRead,
-) -> Vec<RawGuard> {
-  let mut guards = Vec::new();
+) -> PathGuards {
+  let mut guards = PathGuards::default();
 
   if let Some(body) = body {
-    collect_prefix_early_exits(&body.statements, read.span.start, reads, &mut guards);
+    collect_prefix_early_exits(semantic, &body.statements, read.span.start, reads, &mut guards);
   }
 
   for ancestor_id in semantic.nodes().ancestor_ids(read.node_id) {
@@ -491,8 +563,9 @@ fn path_guards(
             .as_ref()
             .is_some_and(|alternate| span_contains(alternate.span(), read.span));
         if in_branch {
-          // Both if/else arms read the same binding+property → always reached.
           if branch_pair_covers_read(
+            semantic,
+            ancestor_id,
             reads,
             read,
             statement.consequent.span(),
@@ -500,10 +573,11 @@ fn path_guards(
           ) {
             continue;
           }
-          push_guards_in_span(
+          push_guard_reads(
+            semantic,
             &mut guards,
             reads,
-            statement.test.span(),
+            &statement.test,
             ReactiveGuardRole::BranchTest,
           );
         }
@@ -512,8 +586,9 @@ fn path_guards(
         if span_contains(expression.consequent.span(), read.span)
           || span_contains(expression.alternate.span(), read.span)
         {
-          // `cond ? x.value : x.value` — `x` is a reliable dependency.
           if branch_pair_covers_read(
+            semantic,
+            ancestor_id,
             reads,
             read,
             expression.consequent.span(),
@@ -521,10 +596,11 @@ fn path_guards(
           ) {
             continue;
           }
-          push_guards_in_span(
+          push_guard_reads(
+            semantic,
             &mut guards,
             reads,
-            expression.test.span(),
+            &expression.test,
             ReactiveGuardRole::BranchTest,
           );
         }
@@ -532,20 +608,22 @@ fn path_guards(
       AstKind::LogicalExpression(expression)
         if span_contains(expression.right.span(), read.span) =>
       {
-        push_guards_in_span(
+        push_guard_reads(
+          semantic,
           &mut guards,
           reads,
-          expression.left.span(),
+          &expression.left,
           ReactiveGuardRole::ShortCircuit,
         );
       }
       AstKind::SwitchCase(case) if span_contains(case.span, read.span) => {
         let switch_id = semantic.nodes().parent_id(ancestor_id);
         if let AstKind::SwitchStatement(switch_statement) = semantic.nodes().kind(switch_id) {
-          push_guards_in_span(
+          push_guard_reads(
+            semantic,
             &mut guards,
             reads,
-            switch_statement.discriminant.span(),
+            &switch_statement.discriminant,
             ReactiveGuardRole::SwitchDiscriminant,
           );
         }
@@ -554,7 +632,7 @@ fn path_guards(
     }
   }
 
-  guards.sort_by_key(|guard| guard.read.span.start);
+  guards.reactive.sort_by_key(|guard| guard.read.span.start);
   guards
 }
 
@@ -576,22 +654,94 @@ impl branch_hygiene::BranchReadView for RawReactiveRead {
   }
 }
 
-/// True when both arms of a branch pair contain a same-identity read as `read`.
-///
-/// Pure contract: [`branch_hygiene::branch_pair_covers_read`].
-pub(super) fn branch_pair_covers_read(
+/// Strip a branch guard only with a resolved, reached witness in each arm.
+fn branch_pair_covers_read(
+  semantic: &Semantic<'_>,
+  branch: NodeId,
   reads: &[RawReactiveRead],
   read: &RawReactiveRead,
   left: Span,
   right: Option<Span>,
 ) -> bool {
+  let Some(symbol) = branch_read_symbol(semantic, read) else {
+    return false;
+  };
   branch_hygiene::branch_pair_covers_read(
     reads,
     read.binding.as_str(),
     read.property.as_deref(),
     branch_hygiene::SpanRange { start: left.start, end: left.end },
     right.map(|span| branch_hygiene::SpanRange { start: span.start, end: span.end }),
+    |candidate, arm| {
+      branch_read_symbol(semantic, candidate) == Some(symbol)
+        && reaches_in_branch_arm(semantic, candidate.node_id, branch, arm)
+    },
   )
+}
+
+fn branch_read_symbol(
+  semantic: &Semantic<'_>,
+  read: &RawReactiveRead,
+) -> Option<oxc_semantic::SymbolId> {
+  let reference = match semantic.nodes().kind(read.node_id) {
+    AstKind::IdentifierReference(reference) => reference,
+    // A single static member is enough for this proof. A graph's leaf label
+    // alone cannot distinguish instance paths, dynamic keys, or shadowing.
+    AstKind::StaticMemberExpression(member) if !member.optional => {
+      member.object.get_identifier_reference()?
+    }
+    // Bounded helper-follow uses the call as a proxy for the same read.
+    AstKind::CallExpression(call) if !call.optional => call.callee.get_identifier_reference()?,
+    _ => return None,
+  };
+  semantic.scoping().get_reference(reference.reference_id.get()?).symbol_id()
+}
+
+fn reaches_in_branch_arm(
+  semantic: &Semantic<'_>,
+  mut child: NodeId,
+  branch: NodeId,
+  arm: branch_hygiene::SpanRange,
+) -> bool {
+  let nodes = semantic.nodes();
+  for parent in nodes.ancestor_ids(child) {
+    let child_span = nodes.kind(child).span();
+    if parent == branch {
+      return child_span.start == arm.start && child_span.end == arm.end;
+    }
+    let reached = match nodes.kind(parent) {
+      AstKind::ParenthesizedExpression(_)
+      | AstKind::ExpressionStatement(_)
+      | AstKind::ReturnStatement(_) => true,
+      AstKind::StaticMemberExpression(member) => {
+        !member.optional && member.object.span() == child_span
+      }
+      // Allow the first argument of the ordinary String builtin (the existing
+      // stringify-in-each-arm case), not an arbitrary or optional call.
+      AstKind::CallExpression(call) => {
+        !call.optional
+          && call.arguments.first().is_some_and(|arg| arg.span() == child_span)
+          && call.callee.get_identifier_reference().is_some_and(|reference| {
+            reference.name == "String"
+              && reference
+                .reference_id
+                .get()
+                .is_some_and(|id| semantic.scoping().get_reference(id).symbol_id().is_none())
+          })
+      }
+      // Later statements have not been proved to run: earlier ones can
+      // return, throw, suspend, or turn off Vue tracking.
+      AstKind::BlockStatement(block) => {
+        block.body.first().is_some_and(|statement| statement.span() == child_span)
+      }
+      _ => false,
+    };
+    if !reached {
+      return false;
+    }
+    child = parent;
+  }
+  false
 }
 
 /// Per-tracking-scope await facts. Pause events live in [`ScopeIrIndex`]
@@ -607,6 +757,7 @@ pub(super) struct TrackingScopeIR {
 /// `&&` drop the await (top-level only). Do not unify with [`super::context::ScopeNodeIndex`].
 pub(super) struct ScopeIrIndex {
   awaits: BTreeMap<NodeId, Vec<u32>>,
+  direct_awaits: BTreeMap<NodeId, Vec<u32>>,
   pause_irs: BTreeMap<NodeId, Vec<(u32, bool)>>,
 }
 
@@ -615,10 +766,13 @@ impl ScopeIrIndex {
     semantic: &Semantic<'_>,
     imported_bindings: &BTreeMap<String, (String, String)>,
   ) -> Self {
-    Self {
-      awaits: index_await_ends(semantic),
-      pause_irs: build_function_pause_irs(semantic, imported_bindings),
-    }
+    let (awaits, direct_awaits) = index_await_ends(semantic);
+    Self { awaits, direct_awaits, pause_irs: build_function_pause_irs(semantic, imported_bindings) }
+  }
+
+  /// Exclude only a proven suspension, not an await inside a branch or loop.
+  pub(super) fn is_after_direct_await(&self, scope: NodeId, start: u32) -> bool {
+    self.direct_awaits.get(&scope).and_then(|ends| ends.first()).is_some_and(|end| *end <= start)
   }
 
   fn tracking_ir(&self, scope_id: NodeId) -> TrackingScopeIR {
@@ -630,21 +784,31 @@ impl ScopeIrIndex {
   }
 }
 
-fn index_await_ends(semantic: &Semantic<'_>) -> BTreeMap<NodeId, Vec<u32>> {
-  let mut awaits: BTreeMap<NodeId, Vec<u32>> = BTreeMap::new();
-  for (node_id, node) in semantic.nodes().iter_enumerated() {
+type ScopeAwaitEnds = BTreeMap<NodeId, Vec<u32>>;
+
+fn index_await_ends(semantic: &Semantic<'_>) -> (ScopeAwaitEnds, ScopeAwaitEnds) {
+  let nodes = semantic.nodes();
+  let mut awaits = ScopeAwaitEnds::new();
+  let mut direct = ScopeAwaitEnds::new();
+  for (node_id, node) in nodes.iter_enumerated() {
     let AstKind::AwaitExpression(await_expression) = node.kind() else {
       continue;
     };
-    let Some(owner) = tracking_await_owner(semantic, node_id) else {
-      continue;
-    };
-    awaits.entry(owner).or_default().push(await_expression.span.end);
+    let statement = nodes.parent_id(node_id);
+    if matches!(nodes.kind(statement), AstKind::ExpressionStatement(_)) {
+      let body = nodes.parent_id(statement);
+      if matches!(nodes.kind(body), AstKind::FunctionBody(_)) {
+        direct.entry(nodes.parent_id(body)).or_default().push(await_expression.span.end);
+      }
+    }
+    if let Some(owner) = tracking_await_owner(semantic, node_id) {
+      awaits.entry(owner).or_default().push(await_expression.span.end);
+    }
   }
-  for ends in awaits.values_mut() {
+  for ends in awaits.values_mut().chain(direct.values_mut()) {
     ends.sort_unstable();
   }
-  awaits
+  (awaits, direct)
 }
 
 /// Inverse of [`scope_owns_await`]: first Function/Arrow, unless an `if` /
@@ -856,17 +1020,19 @@ pub(super) fn classify_scope_reads(
 /// Guards on the read inside its owning function, plus caller guards at each
 /// follow hop. A hop with any unguarded (or both-arm-covered) call site adds
 /// nothing — that hop does not constrain the read.
-fn classify_path_guards(input: &ClassifyRead<'_>) -> Vec<RawGuard> {
+fn classify_path_guards(input: &ClassifyRead<'_>) -> PathGuards {
   let local_scope =
     innermost_function_id(input.semantic, input.read.node_id).unwrap_or(input.scope_id);
   let local_body = function_body_of(input.semantic, local_scope).or(input.body);
   let mut guards =
     path_guards(input.semantic, local_scope, local_body, input.raw_reads, input.read);
   for hop in &input.read.caller_hops {
-    guards.extend(caller_hop_guards(input.semantic, input.raw_reads, input.read, hop));
+    let site = caller_hop_guards(input.semantic, input.raw_reads, input.read, hop);
+    guards.conditional |= site.conditional;
+    guards.reactive.extend(site.reactive);
   }
-  guards.sort_by_key(|guard| (guard.read.span.start, guard.role as u8));
-  guards.dedup_by(|left, right| {
+  guards.reactive.sort_by_key(|guard| (guard.read.span.start, guard.role as u8));
+  guards.reactive.dedup_by(|left, right| {
     left.role == right.role
       && left.read.binding == right.read.binding
       && left.read.property == right.read.property
@@ -880,9 +1046,9 @@ fn caller_hop_guards(
   raw_reads: &[RawReactiveRead],
   read: &RawReactiveRead,
   call_sites: &[NodeId],
-) -> Vec<RawGuard> {
+) -> PathGuards {
   let Some(first) = call_sites.first().copied() else {
-    return Vec::new();
+    return PathGuards::default();
   };
   let owner = innermost_function_id(semantic, first).unwrap_or(first);
   let body = function_body_of(semantic, owner);
@@ -900,13 +1066,13 @@ fn caller_hop_guards(
     .collect();
   let mut combined = raw_reads.to_vec();
   combined.extend(proxies.iter().cloned());
-  let mut merged = Vec::new();
+  let mut merged = PathGuards { conditional: true, reactive: Vec::new() };
   for proxy in &proxies {
     let site = path_guards(semantic, owner, body, &combined, proxy);
-    if site.is_empty() {
-      return Vec::new();
+    if !site.conditional {
+      return PathGuards::default();
     }
-    merged.extend(site);
+    merged.reactive.extend(site.reactive);
   }
   merged
 }
@@ -949,22 +1115,23 @@ fn read_is_after_pause(input: &ClassifyRead<'_>) -> bool {
 
 fn classify_read(input: &ClassifyRead<'_>) -> ReactiveReadFact {
   let outside = input.read.outside_tracking || read_is_after_pause(input);
-  let guards = if outside { Vec::new() } else { classify_path_guards(input) };
+  let guards = if outside { PathGuards::default() } else { classify_path_guards(input) };
   let kind = if outside {
     ReactiveReadKind::OutsideTracking
   } else if is_after_top_level_await_ir(input.ir, input.read) {
     ReactiveReadKind::AfterAwait
-  } else if guards.is_empty() {
-    ReactiveReadKind::Unconditional
-  } else {
+  } else if guards.conditional {
     ReactiveReadKind::Conditional
+  } else {
+    ReactiveReadKind::Unconditional
   };
-  let guarded_by = guards.first().map(|guard| guard.read.binding.clone());
+  let guarded_by = guards.reactive.first().map(|guard| guard.read.binding.clone());
   ReactiveReadFact {
     binding: input.read.binding.clone(),
     property: input.read.property.clone(),
     kind,
     guards: guards
+      .reactive
       .into_iter()
       .map(|guard| ReactiveGuardFact {
         binding: guard.read.binding,

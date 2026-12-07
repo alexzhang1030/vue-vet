@@ -234,6 +234,34 @@ pub struct ReactiveWriteFact {
   pub binding_span: Option<SourceSpan>,
 }
 
+/// JavaScript constructs that may execute unmodeled user code while collecting dependencies.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackingEvaluationGapKind {
+  Constructor,
+  TaggedTemplate,
+  Spread,
+  Iterator,
+}
+
+impl TrackingEvaluationGapKind {
+  #[must_use]
+  pub const fn label(self) -> &'static str {
+    match self {
+      Self::Constructor => "constructor",
+      Self::TaggedTemplate => "tagged template",
+      Self::Spread => "spread",
+      Self::Iterator => "iterator",
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct TrackingEvaluationGap {
+  pub span: SourceSpan,
+  pub kind: TrackingEvaluationGapKind,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TrackingScopeFact {
   pub kind: TrackingScopeKind,
@@ -262,9 +290,23 @@ pub struct TrackingScopeFact {
   /// empty dependency sets.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub unknown_calls: Vec<String>,
+  /// Sites where implicit execution could hide dependencies. Not reactive edges.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub evaluation_gaps: Vec<TrackingEvaluationGap>,
   /// True when helper follow stopped at the depth cap or a recursive callee.
   #[serde(default, skip_serializing_if = "scope_flag_is_false")]
   pub follow_truncated: bool,
+}
+
+impl TrackingScopeFact {
+  /// No known gap in the bounded tracer; not a proof about all JavaScript.
+  #[must_use]
+  pub const fn coverage_complete(&self) -> bool {
+    self.uncertain_accesses.is_empty()
+      && self.unknown_calls.is_empty()
+      && self.evaluation_gaps.is_empty()
+      && !self.follow_truncated
+  }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -395,7 +437,11 @@ pub struct ReactivityEffectFact {
 /// ternary `Known` exports, empty-path pending composable fields).
 /// v41: same-file lost-notification source/view/path facts (`source_views`,
 /// `notification_bypasses`) for shallow nested writes and `toRaw` proxy bypasses.
-pub const REACTIVITY_GRAPH_VERSION: u32 = 41;
+/// v42: branch coverage requires same-symbol reached witnesses; a modeled
+/// control-flow guard can classify a read as conditional without a reactive guard.
+/// Direct same-body constant snapshots preserve their original guard-read spans.
+/// v43: tracking scopes retain implicit-execution gaps and source locations.
+pub const REACTIVITY_GRAPH_VERSION: u32 = 43;
 
 const fn default_reactivity_graph_version() -> u32 {
   1

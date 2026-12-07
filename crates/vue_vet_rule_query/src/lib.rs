@@ -163,6 +163,7 @@ mod tests {
       binding: None,
       uncertain_accesses: Vec::new(),
       unknown_calls: Vec::new(),
+      evaluation_gaps: Vec::new(),
       follow_truncated: false,
     });
     graph.edges.push(ReactiveDependencyEdge {

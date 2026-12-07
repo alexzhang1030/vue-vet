@@ -8,7 +8,8 @@ use oxc_ast::{
 };
 use oxc_semantic::NodeId;
 use vue_vet_core::{
-  ReactiveBindingFact, ReactiveReadKind, ScriptKind, TrackingScopeFact, TrackingScopeKind,
+  ReactiveBindingFact, ReactiveReadKind, ScriptKind, TrackingEvaluationGap,
+  TrackingEvaluationGapKind, TrackingScopeFact, TrackingScopeKind,
 };
 
 use super::{
@@ -106,12 +107,16 @@ fn finish_scope(build: ScopeBuild<'_>) -> TrackingScopeFact {
     collect_uncertain_scope_accesses(&ctx, build.scope_id, build.imported_bindings, build.index);
   let mut assignment_visiting = BTreeSet::new();
   assignment_visiting.insert(build.scope_id);
-  let gaps = super::follow::collect_analysis_gaps(
+  let mut gaps = super::follow::collect_analysis_gaps(
     build.semantic,
     build.index,
+    build.ir,
     build.scope_id,
     build.imported_bindings,
   );
+  if build.force_outside_tracking {
+    gaps.evaluation_gaps.clear();
+  }
   TrackingScopeFact {
     kind: build.kind,
     callee: build.callee,
@@ -127,8 +132,27 @@ fn finish_scope(build: ScopeBuild<'_>) -> TrackingScopeFact {
     binding: build.binding,
     uncertain_accesses,
     unknown_calls: gaps.unknown_calls,
+    evaluation_gaps: evaluation_gap_spans(
+      gaps.evaluation_gaps,
+      build.sfc_source,
+      build.script_offset,
+    ),
     follow_truncated: gaps.truncated,
   }
+}
+
+fn evaluation_gap_spans(
+  gaps: Vec<(oxc_span::Span, TrackingEvaluationGapKind)>,
+  source: &str,
+  offset: usize,
+) -> Vec<TrackingEvaluationGap> {
+  let mut gaps: Vec<_> = gaps
+    .into_iter()
+    .map(|(span, kind)| TrackingEvaluationGap { span: source_span(source, offset, span), kind })
+    .collect();
+  gaps.sort_unstable();
+  gaps.dedup();
+  gaps
 }
 
 #[expect(
@@ -285,7 +309,8 @@ pub(super) fn collect_tracking_scopes(
           script_offset,
           index,
         );
-        let gaps = collect_watch_source_gaps(semantic, source_argument, imported_bindings, index);
+        let gaps =
+          collect_watch_source_gaps(semantic, source_argument, imported_bindings, index, ir);
         scopes.push(TrackingScopeFact {
           kind: TrackingScopeKind::WatchSources,
           callee: callee.clone(),
@@ -296,6 +321,7 @@ pub(super) fn collect_tracking_scopes(
           binding: None,
           uncertain_accesses,
           unknown_calls: gaps.unknown_calls,
+          evaluation_gaps: evaluation_gap_spans(gaps.evaluation_gaps, sfc_source, script_offset),
           follow_truncated: gaps.truncated,
         });
 
