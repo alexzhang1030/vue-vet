@@ -1,0 +1,78 @@
+name: Paired Vue Vet native size diagnostic
+
+on:
+  push:
+    branches: [perf/diagnose-sfc-native-arm64]
+
+permissions:
+  contents: read
+
+jobs:
+  paired:
+    name: Compare exact releases on one Apple ARM64 runner
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      TARGET: aarch64-apple-darwin
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          targets: aarch64-apple-darwin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate runner and trusted revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD^)" = fb650e7cd75ae6887edc77545ce744d1366a8943
+          rustc -Vv
+          sw_vers
+          xcodebuild -version
+          mkdir -p "$RUNNER_TEMP/native-diagnostic"
+          git worktree add --detach "$RUNNER_TEMP/control" a5ff01398efc4a430226657bc18421e7e363912a
+          git worktree add --detach "$RUNNER_TEMP/candidate" fb650e7cd75ae6887edc77545ce744d1366a8943
+      - name: Measure ordinary release artifacts before diagnostic linking
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/native-target"
+          for variant in control candidate; do
+            (
+              cd "$RUNNER_TEMP/$variant"
+              echo "### $variant $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+              cargo build -p vue-vet --release --target "$TARGET" --locked
+              binary="$CARGO_TARGET_DIR/$TARGET/release/vue-vet"
+              test -s "$binary"
+              output="$RUNNER_TEMP/native-diagnostic/$variant.size.json"
+              # Record budget misses for analysis, without touching the real PR gate.
+              python scripts/native_size.py --binary "$binary" --target "$TARGET" \
+                --budget-file fixtures/quality/native-size-budget.json --json > "$output" || test "$?" -eq 1
+              python -m json.tool "$output" | tee -a "$GITHUB_STEP_SUMMARY"
+            )
+          done
+      - name: Generate separate diagnostic-only linker maps
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/native-target"
+          for variant in control candidate; do
+            (
+              cd "$RUNNER_TEMP/$variant"
+              cargo rustc -p vue-vet --bin vue-vet --release --target "$TARGET" --locked -- \
+                -C "link-arg=-Wl,-map,$RUNNER_TEMP/native-diagnostic/$variant.map"
+              test -s "$RUNNER_TEMP/native-diagnostic/$variant.map"
+            )
+          done
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: apple-arm64-paired-native-diagnostics
+          path: ${{ runner.temp }}/native-diagnostic
+          retention-days: 3
