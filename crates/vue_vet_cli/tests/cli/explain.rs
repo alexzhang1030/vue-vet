@@ -248,21 +248,27 @@ fn explain_scope_distinguishes_hoisted_and_guarded_heatmap_reads() {
     let Ok(parsed) = serde_json::from_str::<Value>(&stdout) else {
       panic!("invalid JSON: {stdout}");
     };
-    let Some(metric) = parsed
-      .get("tracks")
-      .and_then(Value::as_array)
-      .and_then(|tracks| tracks.iter().find(|item| item["path"] == "stats.frameP95"))
-    else {
+    let Some(metric) = parsed.get("tracks").and_then(Value::as_array).and_then(|tracks| {
+      tracks.iter().find(|item| item.get("path").and_then(Value::as_str) == Some("stats.frameP95"))
+    }) else {
       panic!("frameP95 not traced: {stdout}");
     };
-    assert_eq!(metric["reason"], reason, "{stdout}");
-    assert_eq!(metric["span"]["offset"].as_u64(), read_offset.map(|offset| offset as u64));
+    assert_eq!(metric.get("reason").and_then(Value::as_str), Some(reason), "{stdout}");
+    assert_eq!(
+      metric.pointer("/span/offset").and_then(Value::as_u64),
+      read_offset.map(|offset| offset as u64)
+    );
     if binding == "guarded" {
-      let guard = &metric["guard_evidence"][0];
-      assert_eq!(guard["role"], "early_exit");
-      assert_eq!(guard["property"], "samples");
       assert_eq!(
-        guard["span"]["offset"].as_u64(),
+        metric.pointer("/guard_evidence/0/role").and_then(Value::as_str),
+        Some("early_exit")
+      );
+      assert_eq!(
+        metric.pointer("/guard_evidence/0/property").and_then(Value::as_str),
+        Some("samples")
+      );
+      assert_eq!(
+        metric.pointer("/guard_evidence/0/span/offset").and_then(Value::as_u64),
         source.rfind("stats.samples").map(|offset| offset as u64)
       );
     } else {
