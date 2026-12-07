@@ -757,6 +757,7 @@ pub(super) struct TrackingScopeIR {
 /// `&&` drop the await (top-level only). Do not unify with [`super::context::ScopeNodeIndex`].
 pub(super) struct ScopeIrIndex {
   awaits: BTreeMap<NodeId, Vec<u32>>,
+  direct_awaits: BTreeMap<NodeId, Vec<u32>>,
   pause_irs: BTreeMap<NodeId, Vec<(u32, bool)>>,
 }
 
@@ -765,10 +766,13 @@ impl ScopeIrIndex {
     semantic: &Semantic<'_>,
     imported_bindings: &BTreeMap<String, (String, String)>,
   ) -> Self {
-    Self {
-      awaits: index_await_ends(semantic),
-      pause_irs: build_function_pause_irs(semantic, imported_bindings),
-    }
+    let (awaits, direct_awaits) = index_await_ends(semantic);
+    Self { awaits, direct_awaits, pause_irs: build_function_pause_irs(semantic, imported_bindings) }
+  }
+
+  /// Exclude only a proven suspension, not an await inside a branch or loop.
+  pub(super) fn is_after_direct_await(&self, scope: NodeId, start: u32) -> bool {
+    self.direct_awaits.get(&scope).and_then(|ends| ends.first()).is_some_and(|end| *end <= start)
   }
 
   fn tracking_ir(&self, scope_id: NodeId) -> TrackingScopeIR {
@@ -780,21 +784,31 @@ impl ScopeIrIndex {
   }
 }
 
-fn index_await_ends(semantic: &Semantic<'_>) -> BTreeMap<NodeId, Vec<u32>> {
-  let mut awaits: BTreeMap<NodeId, Vec<u32>> = BTreeMap::new();
-  for (node_id, node) in semantic.nodes().iter_enumerated() {
+type ScopeAwaitEnds = BTreeMap<NodeId, Vec<u32>>;
+
+fn index_await_ends(semantic: &Semantic<'_>) -> (ScopeAwaitEnds, ScopeAwaitEnds) {
+  let nodes = semantic.nodes();
+  let mut awaits = ScopeAwaitEnds::new();
+  let mut direct = ScopeAwaitEnds::new();
+  for (node_id, node) in nodes.iter_enumerated() {
     let AstKind::AwaitExpression(await_expression) = node.kind() else {
       continue;
     };
-    let Some(owner) = tracking_await_owner(semantic, node_id) else {
-      continue;
-    };
-    awaits.entry(owner).or_default().push(await_expression.span.end);
+    let statement = nodes.parent_id(node_id);
+    if matches!(nodes.kind(statement), AstKind::ExpressionStatement(_)) {
+      let body = nodes.parent_id(statement);
+      if matches!(nodes.kind(body), AstKind::FunctionBody(_)) {
+        direct.entry(nodes.parent_id(body)).or_default().push(await_expression.span.end);
+      }
+    }
+    if let Some(owner) = tracking_await_owner(semantic, node_id) {
+      awaits.entry(owner).or_default().push(await_expression.span.end);
+    }
   }
-  for ends in awaits.values_mut() {
+  for ends in awaits.values_mut().chain(direct.values_mut()) {
     ends.sort_unstable();
   }
-  awaits
+  (awaits, direct)
 }
 
 /// Inverse of [`scope_owns_await`]: first Function/Arrow, unless an `if` /

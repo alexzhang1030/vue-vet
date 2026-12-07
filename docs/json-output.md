@@ -522,6 +522,10 @@ Unknown queries are operational failures (exit 2).
 - `does_not_track` — reads that do **not** establish tracking (`after_await`,
   `outside_tracking`).
 - `uncertain` — soft `maybe:` roots that were not classified as known bindings.
+- `evaluation_gaps` — optional source-located sites that can execute
+  unmodeled code during tracking: `constructor`, `tagged_template`,
+  `spread`, or `iterator`. Each has a `kind` and `span`. A gap neither
+  invents a dependency nor lets absence rules conclude there is none.
 - `summary` — one-line human/agent verdict. `analysis_complete` signals no
   known gaps in the bounded tracer, not whole-program reachability.
 

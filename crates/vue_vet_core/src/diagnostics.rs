@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::edits::TextEdit;
-use crate::facts::ReactiveGuardFact;
+use crate::facts::{ReactiveGuardFact, TrackingEvaluationGap};
 use crate::groups::RuleGroupId;
 use crate::identity::FileId;
 
@@ -319,10 +319,13 @@ pub struct ScopeExplain {
   /// Identifier / member callees the bounded tracer did not follow.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub unknown_calls: Vec<String>,
+  /// Unmodeled constructor, tag, spread, or iterator evaluation sites.
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  pub evaluation_gaps: Vec<TrackingEvaluationGap>,
   /// Helper follow stopped at the depth cap or a recursive callee.
   #[serde(default, skip_serializing_if = "explain_flag_is_false")]
   pub follow_truncated: bool,
-  /// False when `unknown_calls`, `follow_truncated`, or `uncertain` is set.
+  /// False when the tracer found a gap in the bounded analysis.
   /// Omitted when true.
   #[serde(skip_serializing_if = "explain_flag_is_true")]
   pub analysis_complete: bool,

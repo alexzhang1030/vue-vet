@@ -17,9 +17,9 @@ Related: [architecture](./architecture.md),
   not execute components, effects, or Proxies for product analysis; runtime is
   an **oracle** for tests only (`just oracle*` recipes).
 - Prefer **under-approximation + quiet failure** over inventing edges. Tracking
-  scopes record `unknown_calls` / `follow_truncated` / `uncertain_accesses`;
-  absence rules and Explain `analysis_complete` require those to be empty
-  before claiming Vue will not re-run.
+  scopes record `unknown_calls`, `follow_truncated`, `uncertain_accesses` and
+  `evaluation_gaps`. Absence rules and Explain share one coverage predicate.
+  Even an empty gap list only describes modeled coverage.
 - Keep Vue Vet-owned serializable contracts independent of Oxc and Vize types.
   Contract identity is `REACTIVITY_GRAPH_VERSION` (`vue_vet_core`); cache
   identity is `RULESET_VERSION` (`crates/vue_vet_cache/src/lib.rs`). Contract
@@ -42,7 +42,8 @@ Related: [architecture](./architecture.md),
 In `--explain-scope`, the read span identifies the exact source access and
 `guard_evidence` records the reactive guard reads, their source spans, and their
 roles. A same-body local `const` initialized by a direct reactive member read
-can feed a predicate; the evidence points to the initializer, not the alias. A conditional read can have no reactive guard evidence, for example with
+can feed a predicate; the evidence points to the initializer, not the alias. A conditional read can have no reactive guard evidence, for
+example with
 an ordinary boolean guard. `unconditional` means no **modeled** guard was found,
 not a guarantee about every JavaScript execution. Guard sites do not claim
 predicate polarity, branch frequency, or recomputation counts.
@@ -52,6 +53,17 @@ occurrence may be behind a nested condition, early return, await, or pause.
 The suppression uses resolved symbol identity plus a bounded structural
 reachability witness from arm entry. Unsupported forms keep the guard. Runtime
 measurements remain test oracles, not a runtime API.
+
+### Implicit-evaluation gaps
+
+Constructors, tagged-template invocations, spread, and `for…of` may execute
+unfollowed JS in an active tracking scope, even when the scope has no visible
+reactive read. Record exact sites as gaps, not inferred subscriptions. The file
+index assigns these sites to their sync owners; followed helpers contribute
+gaps with their original locations. Deferred callbacks and sites after a
+direct, unconditional await statement do not add these gaps. Do not extend
+this into an all-JS proof; ordinary property getters or other language forms
+can still hide unmodeled work.
 
 ## What "complete" means
 
@@ -200,6 +212,6 @@ capability-gated).
 
 ## History
 
-Per-version contract refinements (v22–v42), the 2026-07 reorientation from A4
+Per-version contract refinements (v22–v43), the 2026-07 reorientation from A4
 depth to A1/A3 breadth, and the dated decision log live in `git log` for this
 file and in the tracker issues; they are not restated here.

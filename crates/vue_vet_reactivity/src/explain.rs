@@ -31,7 +31,7 @@ pub fn explain_tracking_scope(module_id: &str, scope: &TrackingScopeFact) -> Sco
   unknown_calls.sort();
   unknown_calls.dedup();
   let follow_truncated = scope.follow_truncated;
-  let analysis_complete = unknown_calls.is_empty() && uncertain.is_empty() && !follow_truncated;
+  let analysis_complete = scope.coverage_complete();
 
   let summary = scope_summary(scope, &tracks, &does_not_track, &uncertain);
   ScopeExplain {
@@ -45,6 +45,7 @@ pub fn explain_tracking_scope(module_id: &str, scope: &TrackingScopeFact) -> Sco
     does_not_track,
     uncertain,
     unknown_calls,
+    evaluation_gaps: scope.evaluation_gaps.clone(),
     follow_truncated,
     analysis_complete,
   }
@@ -235,16 +236,16 @@ fn scope_summary(
   uncertain: &[String],
 ) -> String {
   let who = scope.binding.as_deref().map_or_else(|| scope.callee.as_str(), |name| name);
-  if scope.follow_truncated
-    || !scope.unknown_calls.is_empty()
-    || !scope.uncertain_accesses.is_empty()
-  {
+  if !scope.coverage_complete() {
     let mut bits = Vec::new();
     if !scope.unknown_calls.is_empty() {
       bits.push(format!("unfollowed calls {}", scope.unknown_calls.join(",")));
     }
     if !scope.uncertain_accesses.is_empty() {
       bits.push(format!("unclassified accesses {}", scope.uncertain_accesses.join(",")));
+    }
+    if !scope.evaluation_gaps.is_empty() {
+      bits.push(format!("unmodeled evaluation at {} site(s)", scope.evaluation_gaps.len()));
     }
     if scope.follow_truncated {
       bits.push("follow depth or recursion truncated".into());
@@ -253,7 +254,7 @@ fn scope_summary(
       bits.push("coverage is incomplete".into());
     }
     return format!(
-      "`{who}` analysis is incomplete ({}); Vue may still re-run when unfollowed code reads reactive state",
+      "`{who}` analysis is incomplete ({}); dependency absence is not established",
       bits.join("; ")
     );
   }
@@ -339,6 +340,7 @@ mod tests {
       binding: Some("label".into()),
       uncertain_accesses: Vec::new(),
       unknown_calls: Vec::new(),
+      evaluation_gaps: Vec::new(),
       follow_truncated: false,
     };
     let explain = explain_tracking_scope("App.vue", &scope);
@@ -357,6 +359,7 @@ mod tests {
       assignment_only: false,
       binding: Some("result".into()),
       uncertain_accesses: Vec::new(),
+      evaluation_gaps: Vec::new(),
       unknown_calls: vec!["readCount".into()],
       follow_truncated: false,
     };
@@ -383,6 +386,7 @@ mod tests {
       binding: None,
       uncertain_accesses: vec!["maybeRoot".into()],
       unknown_calls: Vec::new(),
+      evaluation_gaps: Vec::new(),
       follow_truncated: false,
     };
     let explain = explain_tracking_scope("m.ts", &scope);
@@ -406,6 +410,7 @@ mod tests {
       binding: Some("doubled".into()),
       uncertain_accesses: Vec::new(),
       unknown_calls: Vec::new(),
+      evaluation_gaps: Vec::new(),
       follow_truncated: false,
     };
     let graph = ReactivityGraph { scopes: vec![scope], ..ReactivityGraph::default() };
@@ -428,6 +433,7 @@ mod tests {
       binding: Some("inner".into()),
       uncertain_accesses: Vec::new(),
       unknown_calls: Vec::new(),
+      evaluation_gaps: Vec::new(),
       follow_truncated: false,
     };
     let outer = TrackingScopeFact {
@@ -440,6 +446,7 @@ mod tests {
       binding: None,
       uncertain_accesses: Vec::new(),
       unknown_calls: Vec::new(),
+      evaluation_gaps: Vec::new(),
       follow_truncated: false,
     };
     let graph = ReactivityGraph { scopes: vec![outer, inner], ..ReactivityGraph::default() };

@@ -2134,3 +2134,73 @@ fn guard_snapshot_requires_same_function_const_and_direct_source() {
     }
   }
 }
+
+#[test]
+fn implicit_execution_gaps_are_source_located_and_respect_scope_boundaries() {
+  use vue_vet_core::TrackingEvaluationGapKind::{Constructor, Iterator, Spread, TaggedTemplate};
+
+  // Only the four potentially synchronous sites should escape as evidence.
+  let source = concat!(
+    "import { computed, nextTick, watch, ref } from 'vue';\r\n",
+    "const refValue = ref(1);\r\n",
+    "class Box { constructor() { void refValue.value; } }\r\n",
+    "declare const items: Iterable<number>;\r\n",
+    "declare function tag(parts: TemplateStringsArray): number;\r\n",
+    "function helper() { return new Box(); }\r\n",
+    "const target = computed(async () => {\r\n",
+    "  const note = '🌱';\r\n",
+    "  helper(); tag`here`; const copy = [...items]; for (const item of items) void item;\r\n",
+    "  nextTick(() => new Box());\r\n",
+    "  const dormant = () => new Box();\r\n",
+    "  await 0; helper(); new Box();\r\n",
+    "  return copy;\r\n",
+    "});\r\n",
+    "const delayed = computed(async () => { await 0; return helper(); });\r\n",
+    "const maybe = computed(async () => { if (note) await 0; return helper(); });\r\n",
+    "watch([() => helper(), () => helper()], () => new Box());\r\n",
+  );
+  let traced = graph(source);
+  let target = traced.scopes.iter().find(|scope| scope.binding.as_deref() == Some("target"));
+  let sites: Vec<_> = target
+    .into_iter()
+    .flat_map(|scope| &scope.evaluation_gaps)
+    .filter_map(|gap| {
+      let start = gap.span.offset;
+      source.get(start..start + gap.span.length).map(|text| (gap.kind, text))
+    })
+    .collect();
+  assert_eq!(
+    sites,
+    [
+      (Constructor, "new Box()"),
+      (TaggedTemplate, "tag`here`"),
+      (Spread, "...items"),
+      (Iterator, "items")
+    ]
+  );
+  assert!(target.is_some_and(|scope| !scope.coverage_complete() && scope.reads.is_empty()));
+  let gap_count = |binding| {
+    traced
+      .scopes
+      .iter()
+      .find(|scope| scope.binding.as_deref() == Some(binding))
+      .map(|scope| scope.evaluation_gaps.len())
+  };
+  assert_eq!(gap_count("delayed"), Some(0));
+  assert_eq!(gap_count("maybe"), Some(1));
+  assert_eq!(
+    traced
+      .scopes
+      .iter()
+      .find(|scope| scope.kind == TrackingScopeKind::WatchSources)
+      .map(|scope| scope.evaluation_gaps.len()),
+    Some(1),
+  );
+  assert!(
+    traced
+      .scopes
+      .iter()
+      .filter(|scope| scope.kind == TrackingScopeKind::WatchCallback)
+      .all(|scope| scope.evaluation_gaps.is_empty())
+  );
+}

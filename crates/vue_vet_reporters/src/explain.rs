@@ -125,6 +125,13 @@ pub fn render_scope_explain_text(explain: &ScopeExplain) -> String {
       output.push('\n');
     }
   }
+  if !explain.evaluation_gaps.is_empty() {
+    output.push_str("\nunknown evaluation:\n");
+    for gap in &explain.evaluation_gaps {
+      let _written =
+        writeln!(output, "  - {} at {}:{}", gap.kind.label(), gap.span.line, gap.span.column);
+    }
+  }
   if !explain.uncertain.is_empty() {
     output.push_str("\nuncertain accesses (maybe): ");
     output.push_str(&explain.uncertain.join(", "));
@@ -202,6 +209,13 @@ pub fn render_scope_explain_markdown(explain: &ScopeExplain) -> String {
       output.push_str(&dep.path);
       output.push_str("` — ");
       output.push_str(&dep.reason_label);
+    }
+  }
+  if !explain.evaluation_gaps.is_empty() {
+    output.push_str("\n\n**Unknown evaluation**");
+    for gap in &explain.evaluation_gaps {
+      let _written =
+        write!(output, "\n- {} at {}:{}", gap.kind.label(), gap.span.line, gap.span.column);
     }
   }
   if !explain.uncertain.is_empty() {
@@ -421,6 +435,7 @@ mod tests {
       }],
       uncertain: vec!["maybeRoot".into()],
       unknown_calls: Vec::new(),
+      evaluation_gaps: Vec::new(),
       follow_truncated: false,
       analysis_complete: true,
     };

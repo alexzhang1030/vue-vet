@@ -404,7 +404,7 @@ fn primary_writes_by_canonical_target<'a>(
 }
 
 const fn scope_coverage_complete(scope: &TrackingScopeFact) -> bool {
-  scope.unknown_calls.is_empty() && scope.uncertain_accesses.is_empty() && !scope.follow_truncated
+  scope.coverage_complete()
 }
 
 const fn span_contains(outer: vue_vet_core::SourceSpan, inner: vue_vet_core::SourceSpan) -> bool {

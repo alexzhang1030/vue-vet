@@ -78,6 +78,8 @@ onTrack suite: `lifetime-runs.mjs`, `source-contracts.mjs`,
 `just oracle-all` runs every premise script. They are not onTrack JSON.
 `branch-coverage.mjs` checks all four nested-branch inputs and the Heatmap
 badge's before/after threshold behavior on the pinned Vue runtime.
+`implicit-evaluation.mjs` checks hidden dependency reads in constructors,
+template tags, spreads and iterators, plus a post-await nontracking control.
 
 ## Refresh expected JSON
 

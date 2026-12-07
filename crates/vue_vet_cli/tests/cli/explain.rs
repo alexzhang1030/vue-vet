@@ -276,3 +276,50 @@ fn explain_scope_distinguishes_hoisted_and_guarded_heatmap_reads() {
     }
   }
 }
+
+#[test]
+#[expect(clippy::panic, reason = "invalid CLI output must fail the integration test")]
+fn opaque_constructor_does_not_prove_dependency_absence() {
+  let source = concat!(
+    "<script setup>\r\n",
+    "import { computed, ref } from 'vue';\r\n",
+    "const state = ref(1);\r\n",
+    "class Snapshot { constructor() { this.value = state.value; } }\r\n",
+    "const opaque = computed(() => { const note = '🌱'; return new Snapshot(); });\r\n",
+    "const plain = computed(() => 1);\r\n",
+    "</script>\r\n<template>{{ opaque }} {{ plain }}</template>\r\n",
+  );
+  let project = TempProject::new("opaque-constructor", source);
+  let path = project.source_path();
+  let args = path.to_string_lossy();
+  let output = run(&[args.as_ref(), "--no-cache", "--explain-scope", "opaque", "--format", "json"]);
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  assert!(output.status.success(), "{stdout}");
+  let Ok(json) = serde_json::from_str::<Value>(&stdout) else { panic!("{stdout}") };
+  assert_eq!(json.get("analysis_complete").and_then(Value::as_bool), Some(false));
+  assert!(json.get("tracks").is_none(), "do not invent a concrete dependency: {stdout}");
+  assert_eq!(json.pointer("/evaluation_gaps/0/kind").and_then(Value::as_str), Some("constructor"));
+  assert_eq!(
+    json.pointer("/evaluation_gaps/0/span/offset").and_then(Value::as_u64),
+    source.find("new Snapshot()").map(|offset| offset as u64)
+  );
+  let output = run(&[args.as_ref(), "--no-cache", "--explain-scope", "opaque"]);
+  assert!(String::from_utf8_lossy(&output.stdout).contains("constructor at 5:"));
+  let output = run(&[args.as_ref(), "--no-cache", "--format", "json"]);
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  let Ok(json) = serde_json::from_str::<Value>(&stdout) else { panic!("{stdout}") };
+  let Some(diags) = json.get("diagnostics").and_then(Value::as_array) else { panic!("{stdout}") };
+  let absence: Vec<_> = diags
+    .iter()
+    .filter(|diag| {
+      diag.get("rule_id").and_then(Value::as_str)
+        == Some("vue-vet/reactivity/no-computed-without-dependency")
+    })
+    .collect();
+  assert_eq!(absence.len(), 1, "only the pure control may report absence: {stdout}");
+  assert_eq!(
+    absence.first().and_then(|diag| diag.pointer("/span/line")).and_then(Value::as_u64),
+    Some(6),
+    "{stdout}"
+  );
+}

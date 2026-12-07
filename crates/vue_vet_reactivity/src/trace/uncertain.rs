@@ -351,6 +351,7 @@ pub(super) fn collect_watch_source_gaps(
   argument: &Argument<'_>,
   imported_bindings: &BTreeMap<String, (String, String)>,
   index: &FileTraceIndex,
+  ir: &ScopeIrIndex,
 ) -> AnalysisGaps {
   let Some(expression) = argument.as_expression() else {
     return AnalysisGaps::default();
@@ -360,12 +361,18 @@ pub(super) fn collect_watch_source_gaps(
     let mut gaps = AnalysisGaps::default();
     for element in &array.elements {
       if let Some(inner) = element.as_expression() {
-        gaps.merge(collect_watch_source_element_gaps(semantic, inner, imported_bindings, index));
+        gaps.merge(collect_watch_source_element_gaps(
+          semantic,
+          inner,
+          imported_bindings,
+          index,
+          ir,
+        ));
       }
     }
     return gaps;
   }
-  collect_watch_source_element_gaps(semantic, expression, imported_bindings, index)
+  collect_watch_source_element_gaps(semantic, expression, imported_bindings, index, ir)
 }
 
 fn collect_watch_source_element_gaps(
@@ -373,6 +380,7 @@ fn collect_watch_source_element_gaps(
   expression: &Expression<'_>,
   imported_bindings: &BTreeMap<String, (String, String)>,
   index: &FileTraceIndex,
+  ir: &ScopeIrIndex,
 ) -> AnalysisGaps {
   let expression = expr::peel_parens(expression);
   let scope_id = match expression {
@@ -381,12 +389,12 @@ fn collect_watch_source_element_gaps(
     other => local_getter_parts(semantic, other).map(|(scope_id, _)| scope_id),
   };
   if let Some(scope_id) = scope_id {
-    return collect_analysis_gaps(semantic, index, scope_id, imported_bindings);
+    return collect_analysis_gaps(semantic, index, ir, scope_id, imported_bindings);
   }
   if let Some(identifier) = expression.get_identifier_reference() {
     let name = identifier.name.to_string();
     if imported_bindings.contains_key(&name) {
-      return AnalysisGaps { unknown_calls: vec![name], truncated: false };
+      return AnalysisGaps { unknown_calls: vec![name], ..AnalysisGaps::default() };
     }
   }
   AnalysisGaps::default()
