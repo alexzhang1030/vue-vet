@@ -413,7 +413,7 @@ pub fn is_nuxt_config_file(name: &str) -> bool {
 }
 
 fn package_json_has_nuxt_content(source: &str) -> bool {
-  let Ok(value) = serde_json::from_str::<serde_json::Value>(source) else {
+  let Some(value) = vue_vet_core::parse_package_manifest(source) else {
     return false;
   };
   for field in ["dependencies", "devDependencies", "optionalDependencies"] {
