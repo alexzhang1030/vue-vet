@@ -1,7 +1,7 @@
 //! Compare the existing static evidence for one named scope in two checkouts.
 use std::fmt::Write;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer, ser::SerializeSeq};
 
 use vue_vet_core::{ReactiveGuardRole, ScopeExplain, ScopeExplainDep, SourceSpan};
 
@@ -54,7 +54,24 @@ struct ArgumentSite<'a> {
   parameter: SourceSpan,
 }
 
-type ReadList<'a> = Vec<&'a ScopeExplainDep>;
+struct ReadList<'a>([&'a [ScopeExplainDep]; 2]);
+
+impl ReadList<'_> {
+  fn is_empty(&self) -> bool {
+    self.0.iter().all(|group| group.is_empty())
+  }
+}
+
+impl Serialize for ReadList<'_> {
+  fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    let [tracked, outside] = self.0;
+    let mut sequence = serializer.serialize_seq(Some(tracked.len() + outside.len()))?;
+    for read in tracked.iter().chain(outside) {
+      sequence.serialize_element(read)?;
+    }
+    sequence.end()
+  }
+}
 type ConditionIndex<'a> = &'a [(usize, String)];
 fn unpairable(read: &ScopeExplainDep) -> bool {
   read.binding.contains('@') || read.guard_evidence.iter().any(|guard| guard.binding.contains('@'))
@@ -69,7 +86,7 @@ fn take_path<'a>(rows: &mut &'a [ScopeExplainDep], path: &str) -> &'a [ScopeExpl
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Change {
+pub enum Change {
   TrackingEvidenceAdded,
   TrackingEvidenceRemoved,
   EvidenceChanged,
@@ -90,10 +107,10 @@ impl Change {
 }
 
 #[derive(Serialize)]
-struct PathChange<'a> {
+pub struct PathChange<'a> {
   binding: &'a str,
   property: Option<&'a str>,
-  change: Change,
+  pub change: Change,
   before: ReadList<'a>,
   after: ReadList<'a>,
   #[serde(skip_serializing_if = "Option::is_none")]
@@ -125,6 +142,33 @@ pub fn compare<'a>(
     return Err("--scope-before requires the same module, binding, scope kind and callee");
   }
 
+  let evidence = compare_evidence(before, after, conditions);
+  Ok(ScopeDiff {
+    schema_version: 2,
+    module_id: &after.module_id,
+    kind: &after.kind,
+    binding,
+    before,
+    after,
+    unpaired_offset_paths: evidence.unpaired,
+    changes: evidence.changes,
+    uncompared_predicates: evidence.unknown_predicates,
+    imported_helper: None,
+  })
+}
+
+pub struct ComparedEvidence<'a> {
+  pub changes: Vec<PathChange<'a>>,
+  pub unknown_predicates: Vec<&'a str>,
+  pub unpaired: bool,
+}
+
+#[cold]
+pub fn compare_evidence<'a>(
+  before: &'a ScopeExplain,
+  after: &'a ScopeExplain,
+  conditions: [ConditionIndex<'a>; 2],
+) -> ComparedEvidence<'a> {
   let before_unpaired = before.tracks.iter().chain(&before.does_not_track).any(unpairable);
   let after_unpaired = after.tracks.iter().chain(&after.does_not_track).any(unpairable);
   let mut changes = Vec::new();
@@ -164,25 +208,18 @@ pub fn compare<'a>(
         binding: &first.binding,
         property: first.property.as_deref(),
         change,
-        before: old.into_iter().flatten().collect(),
-        after: new.into_iter().flatten().collect(),
+        before: ReadList(old),
+        after: ReadList(new),
         before_condition: old_condition,
         after_condition: new_condition,
       });
     }
   }
-  Ok(ScopeDiff {
-    schema_version: 2,
-    module_id: &after.module_id,
-    kind: &after.kind,
-    binding,
-    before,
-    after,
-    unpaired_offset_paths: before_unpaired || after_unpaired,
+  ComparedEvidence {
     changes,
-    uncompared_predicates,
-    imported_helper: None,
-  })
+    unknown_predicates: uncompared_predicates,
+    unpaired: before_unpaired || after_unpaired,
+  }
 }
 
 fn change_for(
@@ -397,7 +434,7 @@ fn render_paths(text: &mut String, changes: &[PathChange<'_>], uncompared: &[&st
       if reads.is_empty() {
         let _write = writeln!(text, "  {label}: no modeled read");
       }
-      for read in reads {
+      for read in reads.0.into_iter().flatten() {
         let _write =
           write!(text, "  {label} {}:{} — {}", read.span.line, read.span.column, read.reason_label);
         for guard in &read.guard_evidence {

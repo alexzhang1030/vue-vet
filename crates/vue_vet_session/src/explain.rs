@@ -143,7 +143,7 @@ fn collect_scope_explains(
       matches.push((module_id, scope));
     }
   }
-  explain_tracking_scopes_ordered(matches)
+  explain_tracking_scopes_ordered(&matches)
 }
 
 /// `App.vue`, `App.vue:`, or trailing `path/App.vue:` lists all scopes in that module.

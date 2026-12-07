@@ -60,6 +60,24 @@ impl Drop for TempProject {
   }
 }
 
+pub fn git(root: &Path, args: &[&str]) -> String {
+  let output = Command::new("git")
+    .current_dir(root)
+    .args([
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+    ])
+    .args(args)
+    .output();
+  let output = output.ok().filter(|output| output.status.success());
+  assert!(output.is_some(), "fixture git command failed: {args:?}");
+  output.map_or_else(String::new, |output| String::from_utf8_lossy(&output.stdout).trim().into())
+}
+
 pub fn fixture(name: &str) -> PathBuf {
   PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures").join(name)
 }

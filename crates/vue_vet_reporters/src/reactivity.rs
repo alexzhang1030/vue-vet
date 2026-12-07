@@ -187,8 +187,6 @@ impl ReactivityModuleStats {
 impl ReactivityDigest {
   #[must_use]
   pub fn from_modules(modules: &[ReactivityModuleStats], error: Option<String>) -> Self {
-    let mut modules = modules.to_vec();
-    modules.sort_by(|left, right| left.id.cmp(&right.id));
     let bindings = modules.iter().map(|module| module.bindings).sum();
     let scopes = modules.iter().map(|module| module.scopes).sum();
     let edges = modules.iter().map(|module| module.edges).sum();

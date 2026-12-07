@@ -476,6 +476,86 @@ fn source_kind(
   }
 }
 
+#[cfg(feature = "patch-verifier")]
+pub type VerificationInventory = (Vec<(String, Arc<[u8]>)>, bool);
+
+/// Snapshot inputs and visible excluded source files for patch verification.
+/// Cap the opt-in inventory independent of the normal analysis walker.
+#[cfg(feature = "patch-verifier")]
+#[cold]
+#[expect(clippy::filetype_is_file, reason = "inventory reads regular files only, never FIFOs")]
+pub fn verification_inventory(
+  snapshot: &WorkspaceInputSnapshot,
+  root: &Path,
+) -> Result<VerificationInventory, SessionError> {
+  const MAX_ENTRIES: usize = 4096;
+  const MAX_BYTES: u64 = 32 * 1024 * 1024;
+  let mut bytes: u64 = snapshot.cache_inputs.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+  if snapshot.cache_inputs.len() > MAX_ENTRIES || bytes > MAX_BYTES {
+    return Ok((Vec::new(), true));
+  }
+  let mut rows = snapshot.cache_inputs.clone();
+  let Ok(top) = std::fs::read_dir(root) else { return Ok((Vec::new(), true)) };
+  let mut stack = vec![top];
+  let mut visited = 0;
+  while let Some(entries) = stack.last_mut() {
+    let Some(entry) = entries.next() else {
+      stack.pop();
+      continue;
+    };
+    visited += 1;
+    if visited > 16384 || rows.len() >= MAX_ENTRIES {
+      return Ok((Vec::new(), true));
+    }
+    let Ok(entry) = entry else { return Ok((Vec::new(), true)) };
+    let name = entry.file_name();
+    if matches!(name.to_str(), Some(".git" | "node_modules")) {
+      continue;
+    }
+    let path = entry.path();
+    let Ok(kind) = entry.file_type() else { return Ok((Vec::new(), true)) };
+    if kind.is_dir() {
+      let Ok(child) = std::fs::read_dir(&path) else { return Ok((Vec::new(), true)) };
+      if stack.len() == 64 {
+        return Ok((Vec::new(), true));
+      }
+      stack.push(child);
+      continue;
+    }
+    let relevant = matches!(
+      path.extension().and_then(|extension| extension.to_str()),
+      Some("vue" | "js" | "jsx" | "ts" | "tsx" | "mts" | "cts" | "mjs" | "cjs")
+    ) || matches!(
+      name.to_str(),
+      Some(
+        ".gitignore"
+          | ".ignore"
+          | "package.json"
+          | "tsconfig.json"
+          | "jsconfig.json"
+          | "vue-vet.toml"
+      )
+    );
+    if !relevant || !(kind.is_file() || kind.is_symlink()) {
+      continue;
+    }
+    let id = file_id_for_physical(root, &snapshot.boundary, &path);
+    let Err(index) = rows.binary_search_by(|(name, _)| name.as_str().cmp(id.as_str())) else {
+      continue;
+    };
+    if kind.is_symlink() {
+      return Ok((Vec::new(), true));
+    }
+    let Ok(meta) = entry.metadata() else { return Ok((Vec::new(), true)) };
+    bytes = bytes.saturating_add(meta.len());
+    if bytes > MAX_BYTES {
+      return Ok((Vec::new(), true));
+    }
+    rows.insert(index, (id.as_str().to_owned(), read_bytes(&path)?));
+  }
+  Ok((rows, false))
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

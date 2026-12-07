@@ -2,6 +2,8 @@
 //!
 //! Pure consumers of [`ReactivityGraph`] / [`TrackingScopeFact`]. No Oxc, no I/O.
 
+use std::cmp::Ordering;
+
 use vue_vet_core::{
   ReactiveReadKind, ReactivityGraph, ScopeExplain, ScopeExplainDep, ScopeTrackReason,
   TrackingScopeFact, TrackingScopeKind,
@@ -10,10 +12,21 @@ use vue_vet_core::{
 /// Build a multi-consumer explain payload for one tracking scope.
 #[must_use]
 pub fn explain_tracking_scope(module_id: &str, scope: &TrackingScopeFact) -> ScopeExplain {
+  let reads = &scope.reads;
+  let mut paths = reads.iter().map(read_path).collect::<Vec<_>>();
+  let order = stable_order(reads.len(), &|i, j| {
+    let key = |i: usize| {
+      let (path, read) = paths.get(i).zip(reads.get(i))?;
+      Some((path.as_str(), track_reason(read.kind), read.span.offset))
+    };
+    key(i).cmp(&key(j))
+  });
+
   let mut tracks = Vec::new();
   let mut does_not_track = Vec::new();
-  for read in &scope.reads {
-    let dep = dep_from_read(read);
+  for index in order {
+    let Some((read, path)) = reads.get(index).zip(paths.get_mut(index)) else { continue };
+    let dep = dep_from_read(read, std::mem::take(path));
     match read.kind {
       ReactiveReadKind::Unconditional | ReactiveReadKind::Conditional => tracks.push(dep),
       ReactiveReadKind::AfterAwait | ReactiveReadKind::OutsideTracking => {
@@ -21,8 +34,6 @@ pub fn explain_tracking_scope(module_id: &str, scope: &TrackingScopeFact) -> Sco
       }
     }
   }
-  sort_deps(&mut tracks);
-  sort_deps(&mut does_not_track);
 
   let mut uncertain = scope.uncertain_accesses.clone();
   uncertain.sort();
@@ -56,12 +67,19 @@ pub fn explain_tracking_scope(module_id: &str, scope: &TrackingScopeFact) -> Sco
 #[must_use]
 #[cold]
 pub fn explain_tracking_scopes_ordered(
-  mut matches: Vec<(&str, &TrackingScopeFact)>,
+  matches: &[(&str, &TrackingScopeFact)],
 ) -> Vec<ScopeExplain> {
-  matches.sort_by_key(|&(module, scope)| {
-    (module, scope.span.offset, scope_kind_label(scope.kind), scope.callee.as_str())
-  });
-  matches.into_iter().map(|(module, scope)| explain_tracking_scope(module, scope)).collect()
+  let key = |index: usize| {
+    let (module, scope) = matches.get(index)?;
+    Some((*module, scope.span.offset, scope_kind_label(scope.kind), scope.callee.as_str()))
+  };
+  stable_order(matches.len(), &|i, j| key(i).cmp(&key(j)))
+    .into_iter()
+    .filter_map(|index| {
+      let (module, scope) = matches.get(index)?;
+      Some(explain_tracking_scope(module, scope))
+    })
+    .collect()
 }
 
 /// Select scopes in a graph matching a human query.
@@ -134,14 +152,13 @@ pub fn scope_covering_span(
     .min_by_key(|scope| (scope.span.length, scope.span.offset))
 }
 
-fn sort_deps(deps: &mut [ScopeExplainDep]) {
-  deps.sort_by(|left, right| {
-    (left.path.as_str(), left.reason, left.span.offset).cmp(&(
-      right.path.as_str(),
-      right.reason,
-      right.span.offset,
-    ))
-  });
+/// Both consumers sort only indices, sharing one sort implementation and retaining
+/// the original order for equal keys.
+#[inline(never)]
+fn stable_order(len: usize, compare: &dyn Fn(usize, usize) -> Ordering) -> Vec<usize> {
+  let mut indices = (0..len).collect::<Vec<_>>();
+  indices.sort_by(|&left, &right| compare(left, right));
+  indices
 }
 
 /// Module prefix when the query names a file (`App.vue:label`, `App.vue:@20`,
@@ -196,27 +213,33 @@ impl PathTail<'_> {
   }
 }
 
-fn dep_from_read(read: &vue_vet_core::ReactiveReadFact) -> ScopeExplainDep {
-  let path = match read.property.as_deref() {
+fn read_path(read: &vue_vet_core::ReactiveReadFact) -> String {
+  match read.property.as_deref() {
     Some(property) if !property.is_empty() => format!("{}.{}", read.binding, property),
     _ => read.binding.clone(),
-  };
-  let (reason, reason_label) = match read.kind {
-    ReactiveReadKind::Unconditional => {
-      (ScopeTrackReason::Unconditional, "synchronous read with no inferred control-flow guard")
+  }
+}
+
+const fn track_reason(kind: ReactiveReadKind) -> ScopeTrackReason {
+  match kind {
+    ReactiveReadKind::Unconditional => ScopeTrackReason::Unconditional,
+    ReactiveReadKind::Conditional => ScopeTrackReason::Conditional,
+    ReactiveReadKind::AfterAwait => ScopeTrackReason::AfterAwait,
+    ReactiveReadKind::OutsideTracking => ScopeTrackReason::OutsideTracking,
+  }
+}
+
+fn dep_from_read(read: &vue_vet_core::ReactiveReadFact, path: String) -> ScopeExplainDep {
+  let reason_label = match read.kind {
+    ReactiveReadKind::Unconditional => "synchronous read with no inferred control-flow guard",
+    ReactiveReadKind::Conditional if read.guards.is_empty() => {
+      "synchronous read behind a control-flow guard; no reactive guard identified"
     }
-    ReactiveReadKind::Conditional if read.guards.is_empty() => (
-      ScopeTrackReason::Conditional,
-      "synchronous read behind a control-flow guard; no reactive guard identified",
-    ),
-    ReactiveReadKind::Conditional => {
-      (ScopeTrackReason::Conditional, "synchronous read behind a control-flow guard")
+    ReactiveReadKind::Conditional => "synchronous read behind a control-flow guard",
+    ReactiveReadKind::AfterAwait => "not tracked (after await)",
+    ReactiveReadKind::OutsideTracking => {
+      "not tracked (outside active tracking: then/nextTick/callback)"
     }
-    ReactiveReadKind::AfterAwait => (ScopeTrackReason::AfterAwait, "not tracked (after await)"),
-    ReactiveReadKind::OutsideTracking => (
-      ScopeTrackReason::OutsideTracking,
-      "not tracked (outside active tracking: then/nextTick/callback)",
-    ),
   };
   let mut guards = read
     .guards
@@ -234,7 +257,7 @@ fn dep_from_read(read: &vue_vet_core::ReactiveReadFact) -> ScopeExplainDep {
     binding: read.binding.clone(),
     property: read.property.clone(),
     path,
-    reason,
+    reason: track_reason(read.kind),
     reason_label: reason_label.into(),
     span: read.span,
     guards,
@@ -358,12 +381,68 @@ mod tests {
     };
     let second = TrackingScopeFact { binding: Some("second".into()), ..first.clone() };
     let rows =
-      explain_tracking_scopes_ordered(vec![("z.ts", &first), ("a.ts", &second), ("a.ts", &first)]);
+      explain_tracking_scopes_ordered(&[("z.ts", &first), ("a.ts", &second), ("a.ts", &first)]);
     let labels =
       rows.iter().map(|row| (row.module_id.as_str(), row.binding.as_deref())).collect::<Vec<_>>();
     assert_eq!(
       labels,
       [("a.ts", Some("second")), ("a.ts", Some("first")), ("z.ts", Some("first"))]
+    );
+  }
+
+  #[test]
+  fn deps_keep_display_path_reason_offset_order_and_stable_ties() {
+    let conditional = |guard: &str, offset| {
+      let mut read = read("a", ReactiveReadKind::Conditional, offset);
+      read.property = Some("foo".into());
+      read.guards.push(vue_vet_core::ReactiveGuardFact {
+        binding: guard.into(),
+        property: None,
+        span: span(offset),
+        role: vue_vet_core::ReactiveGuardRole::BranchTest,
+      });
+      read
+    };
+    let mut dollar = read("a$", ReactiveReadKind::Conditional, 9);
+    dollar.property = Some(String::new());
+    let mut always = read("a", ReactiveReadKind::Unconditional, 12);
+    always.property = Some("foo".into());
+    let scope = TrackingScopeFact {
+      kind: TrackingScopeKind::Computed,
+      callee: "computed".into(),
+      span: span(0),
+      reads: vec![
+        conditional("z", 6),
+        dollar,
+        conditional("a", 6),
+        conditional("earlier", 2),
+        always,
+      ],
+      writes: Vec::new(),
+      assignment_only: false,
+      binding: None,
+      uncertain_accesses: Vec::new(),
+      unknown_calls: Vec::new(),
+      evaluation_gaps: Vec::new(),
+      follow_truncated: false,
+    };
+    let explain = explain_tracking_scope("m.ts", &scope);
+    let keys = explain
+      .tracks
+      .iter()
+      .map(|dep| {
+        (dep.path.as_str(), dep.reason, dep.span.offset, dep.guards.first().map(String::as_str))
+      })
+      .collect::<Vec<_>>();
+    assert_eq!(
+      keys,
+      [
+        ("a$", ScopeTrackReason::Conditional, 9, None),
+        ("a.foo", ScopeTrackReason::Unconditional, 12, None),
+        ("a.foo", ScopeTrackReason::Conditional, 2, Some("earlier")),
+        ("a.foo", ScopeTrackReason::Conditional, 6, Some("z")),
+        ("a.foo", ScopeTrackReason::Conditional, 6, Some("a")),
+      ]
     );
   }
 

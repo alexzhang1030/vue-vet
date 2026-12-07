@@ -28,3 +28,30 @@ for (const [status, samples, before, after] of [
   }
 }
 console.log("imported helper: threshold tracking matches Vue 3.5.40");
+
+
+// Runtime-only premise for the CLI patch-verification integration fixture.
+const frameStats = reactive({ status: "ready", samples: 180, frameP95: 16 });
+const compareReads = (get) => {
+  const keys = new Set();
+  const scope = computed(get, { onTrack: ({ key }) => keys.add(key) });
+  assert.equal(scope.value, 16);
+  return [...keys].sort();
+};
+const inline = compareReads(() => {
+  const status = frameStats.status;
+  const samples = frameStats.samples;
+  if (status === "ready" && samples >= 120) return frameStats.frameP95;
+  return 0;
+});
+assert.deepEqual(compareReads(() => readArgumentAt120(frameStats)), inline);
+const snapshot = frameStats.frameP95;
+const hoisted = compareReads(() => {
+  const status = frameStats.status;
+  const samples = frameStats.samples;
+  if (status === "ready" && samples >= 120) return snapshot;
+  return 0;
+});
+assert.deepEqual(inline, ["frameP95", "samples", "status"]);
+assert.deepEqual(hoisted, ["samples", "status"]);
+console.log("patch verification: extraction preserves reads; hoisting drops the live tracked read");
