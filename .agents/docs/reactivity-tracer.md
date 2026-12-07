@@ -241,7 +241,9 @@ file and in the tracker issues; they are not restated here.
 
 Scope comparison can show a required true/false arm and a bounded AST
 projection of a branch predicate, keyed to resolved reactive inputs and
-reported with the original input and read spans. Keep source shape separate from
+reported with the original input and read spans. Compute it only for scoped
+diffs over the analyzed source, not in the normal graph or its cache. Keep
+source shape separate from
 runtime equivalence, short-circuit timing, and scheduling. A missing proof
 or ambiguous pairing is unknown, not a change. See the
 [scope comparison JSON contract](../../docs/json-output.md#compare-one-named-scope-between-checkouts)

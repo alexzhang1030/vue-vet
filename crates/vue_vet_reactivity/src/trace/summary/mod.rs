@@ -409,14 +409,29 @@ fn analyze_module_phase_one(
       Arc::clone(&local_graph),
       config,
     ));
-    Ok(phase_one_from_summary(module, &summary))
+    phase_one_from_summary(module, &summary)
   })
 }
 
 fn with_module_semantic<T>(
   module: &ModuleSource,
-  body: impl FnOnce(&Semantic<'_>) -> Result<T, TraceModulesError>,
+  mut body: impl FnMut(&Semantic<'_>) -> T,
 ) -> Result<T, TraceModulesError> {
+  let mut result = None;
+  visit_module_semantic(module, &mut |semantic| result = Some(body(semantic)))?;
+  result.ok_or_else(|| TraceModulesError::Semantic {
+    module: module.id.clone(),
+    message: "semantic continuation did not produce a result".into(),
+  })
+}
+
+/// Shared parser/semantic build rather than duplicating it at each generic
+/// analysis or cold explain continuation.
+#[inline(never)]
+pub(in crate::trace) fn visit_module_semantic(
+  module: &ModuleSource,
+  body: &mut dyn FnMut(&Semantic<'_>),
+) -> Result<(), TraceModulesError> {
   let allocator = Allocator::default();
   let source_type = source_type(module)?;
   let parsed = Parser::new(&allocator, module.source.as_ref(), source_type).parse();
@@ -436,7 +451,8 @@ fn with_module_semantic<T>(
       message: join_errors(built.diagnostics.as_slice()),
     });
   }
-  body(&built.semantic)
+  body(&built.semantic);
+  Ok(())
 }
 
 fn phase_one_from_summary(module: &ModuleSource, summary: &Arc<ModuleSummary>) -> ModulePhaseOne {

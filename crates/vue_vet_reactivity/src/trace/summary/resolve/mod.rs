@@ -677,6 +677,6 @@ fn trace_module_phase_two(
       &config,
     );
     graph.set_module_id(module.id.clone());
-    Ok(ModuleReactivity { id: module.id.clone(), graph: Arc::new(graph) })
+    ModuleReactivity { id: module.id.clone(), graph: Arc::new(graph) }
   })
 }

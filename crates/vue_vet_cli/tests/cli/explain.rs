@@ -498,7 +498,7 @@ fn scope_before_compares_branch_arms_and_keeps_input_spans() {
     let guard = format!("{metric}/{side}/0/guard_evidence/0");
     let expected_condition = if expected { "gate.value is true" } else { "gate.value is false" };
     assert_eq!(
-      diff.pointer(&format!("{guard}/condition")).and_then(Value::as_str),
+      diff.pointer(&format!("{metric}/{side}_condition")).and_then(Value::as_str),
       Some(expected_condition)
     );
     assert_eq!(
@@ -518,6 +518,18 @@ fn scope_before_compares_branch_arms_and_keeps_input_spans() {
   assert!(output.status.success(), "{display}");
   assert!(display.contains("branch gate.value is true"), "{display}");
   assert!(display.contains("branch gate.value is false"), "{display}");
+  for _ in 0..2 {
+    let output = run(&[
+      &after.root().to_string_lossy(),
+      "--scope-before",
+      &before.root().to_string_lossy(),
+      "--explain-scope",
+      "App.vue:label",
+    ]);
+    let display = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{display}");
+    assert!(display.contains("branch gate.value is false"), "{display}");
+  }
 }
 
 #[test]
@@ -550,7 +562,7 @@ const label = computed(() => {
     "{diff}"
   );
   for (side, n) in [("before", 120), ("after", 240)] {
-    let path = format!("/changes/0/{side}/0/guard_evidence/0/condition");
+    let path = format!("/changes/0/{side}_condition");
     assert_eq!(
       diff.pointer(&path).and_then(Value::as_str),
       Some(format!("stats.status === \"ready\" && stats.samples >= {n} is true").as_str()),
@@ -578,6 +590,22 @@ const label = computed(() => gate.value + 1 > 0 ? metric.value : 0)
       "{diff}"
     );
   }
+  // The same lazy snapshot can feed both tests. Existing input spans are
+  // intentionally deduplicated, so neither enclosing test may be singled out.
+  let nested = source.replace(
+    "gate.value + 1 > 0 ? metric.value : 0",
+    "{ const snapshot = gate.value; if (snapshot > 0) { if (snapshot > 1) return metric.value; } return 0 }",
+  );
+  let before_nested = TempProject::new("scope-before-nested-predicate", &nested);
+  let after_nested =
+    TempProject::new("scope-after-nested-predicate", &nested.replace("> 1", "> 2"));
+  let diff = scope_diff_json(&before_nested, &after_nested);
+  assert_eq!(diff.pointer("/changes"), Some(&serde_json::json!([])), "{diff}");
+  assert_eq!(
+    diff.pointer("/uncompared_predicates"),
+    Some(&serde_json::json!(["metric.value"])),
+    "{diff}"
+  );
   let two_reads = source.replace(
     "gate.value + 1 > 0 ? metric.value : 0",
     "{ if (gate.value > 0) return metric.value; if (gate.value > 1) return metric.value; return 0 }",

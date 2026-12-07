@@ -3,7 +3,7 @@ use std::fmt::Write;
 
 use serde::Serialize;
 
-use vue_vet_core::{ReactiveGuardFact, ReactiveGuardRole, ScopeExplain, ScopeExplainDep};
+use vue_vet_core::{ReactiveGuardRole, ScopeExplain, ScopeExplainDep};
 
 #[derive(Serialize)]
 pub struct ScopeDiff<'a> {
@@ -21,6 +21,7 @@ pub struct ScopeDiff<'a> {
 }
 
 type ReadList<'a> = Vec<&'a ScopeExplainDep>;
+type ConditionIndex<'a> = &'a [(usize, String)];
 fn unpairable(read: &ScopeExplainDep) -> bool {
   read.binding.contains('@') || read.guard_evidence.iter().any(|guard| guard.binding.contains('@'))
 }
@@ -61,6 +62,10 @@ struct PathChange<'a> {
   change: Change,
   before: ReadList<'a>,
   after: ReadList<'a>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  before_condition: Option<&'a str>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  after_condition: Option<&'a str>,
 }
 
 // The opt-in compare path is not part of a normal scan.
@@ -68,6 +73,7 @@ struct PathChange<'a> {
 pub fn compare<'a>(
   before: &'a [ScopeExplain],
   after: &'a [ScopeExplain],
+  conditions: [ConditionIndex<'a>; 2],
 ) -> Result<ScopeDiff<'a>, &'static str> {
   let ([before], [after]) = (before, after) else {
     return Err(
@@ -108,11 +114,13 @@ pub fn compare<'a>(
     if unpairable(first) || reads.any(unpairable) {
       continue;
     }
+    let [old_condition, new_condition] = paired_conditions([old_tracks, new_tracks], conditions);
     let (change, predicate_unknown) = change_for(
       old,
       new,
       before.analysis_complete && !before_unpaired,
       after.analysis_complete && !after_unpaired,
+      [old_condition, new_condition],
     );
     if predicate_unknown {
       uncompared_predicates.push(path);
@@ -124,6 +132,8 @@ pub fn compare<'a>(
         change,
         before: old.into_iter().flatten().collect(),
         after: new.into_iter().flatten().collect(),
+        before_condition: old_condition,
+        after_condition: new_condition,
       });
     }
   }
@@ -145,10 +155,17 @@ fn change_for(
   after: [&[ScopeExplainDep]; 2],
   before_complete: bool,
   after_complete: bool,
+  conditions: [Option<&str>; 2],
 ) -> (Option<Change>, bool) {
   if includes_evidence(before, after) && includes_evidence(after, before) {
-    let (changed, unknown) = predicate_change(before[0], after[0]);
-    return (changed.then_some(Change::EvidenceChanged), unknown);
+    let [old, new] = conditions;
+    if let Some((old, new)) = old.zip(new) {
+      return ((old != new).then_some(Change::EvidenceChanged), false);
+    }
+    let guarded = before[0].iter().chain(after[0]).any(|read| {
+      read.guard_evidence.iter().any(|guard| guard.role == ReactiveGuardRole::BranchTest)
+    });
+    return (None, guarded);
   }
   let [before_tracked, _] = before;
   let [after_tracked, _] = after;
@@ -185,54 +202,20 @@ fn includes_guards(left: &ScopeExplainDep, right: &ScopeExplainDep) -> bool {
   })
 }
 
-/// Only claim a predicate edit for one read on each side, with a complete
-/// pairing of its modeled branch inputs. Existing kind/role claims are
-/// independent, and do not require this extra evidence.
-#[cold]
-#[inline(never)]
-fn predicate_change(before: &[ScopeExplainDep], after: &[ScopeExplainDep]) -> (bool, bool) {
-  let has_branch = before
-    .iter()
-    .chain(after)
-    .flat_map(|read| &read.guard_evidence)
-    .any(|guard| guard.role == ReactiveGuardRole::BranchTest);
-  if !has_branch {
-    return (false, false);
-  }
-  let ([before], [after]) = (before, after) else {
-    return (false, true);
-  };
-  let mut changed = false;
-  for guard in
-    before.guard_evidence.iter().filter(|guard| guard.role == ReactiveGuardRole::BranchTest)
-  {
-    let mut corresponding =
-      after.guard_evidence.iter().filter(|candidate| same_branch_input(guard, candidate));
-    let Some(other) = corresponding.next() else {
-      return (false, true);
-    };
-    if corresponding.next().is_some()
-      || before
-        .guard_evidence
+fn paired_conditions<'a>(
+  reads: [&[ScopeExplainDep]; 2],
+  indexes: [ConditionIndex<'a>; 2],
+) -> [Option<&'a str>; 2] {
+  let mut result = [None; 2];
+  for ((out, reads), index) in result.iter_mut().zip(reads).zip(indexes) {
+    if let [read] = reads {
+      *out = index
         .iter()
-        .filter(|candidate| same_branch_input(guard, candidate))
-        .count()
-        != 1
-    {
-      return (false, true);
+        .find(|(offset, _)| *offset == read.span.offset)
+        .map(|(_, value)| value.as_str());
     }
-    let Some((old, new)) = guard.condition.as_deref().zip(other.condition.as_deref()) else {
-      return (false, true);
-    };
-    changed |= old != new;
   }
-  (changed, false)
-}
-
-fn same_branch_input(left: &ReactiveGuardFact, right: &ReactiveGuardFact) -> bool {
-  right.role == ReactiveGuardRole::BranchTest
-    && left.binding == right.binding
-    && left.property == right.property
+  result
 }
 
 impl ScopeDiff<'_> {
@@ -267,7 +250,10 @@ impl ScopeDiff<'_> {
     for change in &self.changes {
       let property = change.property.map_or_else(String::new, |name| format!(".{name}"));
       let _write = writeln!(text, "{}{property}: {}", change.binding, change.change.label());
-      for (label, reads) in [("before", &change.before), ("after", &change.after)] {
+      for (label, reads, condition) in [
+        ("before", &change.before, change.before_condition),
+        ("after", &change.after, change.after_condition),
+      ] {
         if reads.is_empty() {
           let _write = writeln!(text, "  {label}: no modeled read");
         }
@@ -277,7 +263,6 @@ impl ScopeDiff<'_> {
             "  {label} {}:{} — {}",
             read.span.line, read.span.column, read.reason_label
           );
-          let mut last_condition = None;
           for guard in &read.guard_evidence {
             let property =
               guard.property.as_ref().map_or_else(String::new, |name| format!(".{name}"));
@@ -286,12 +271,9 @@ impl ScopeDiff<'_> {
               "; guard {}{property} at {}:{}",
               guard.binding, guard.span.line, guard.span.column
             );
-            if let Some(condition) = guard.condition.as_deref()
-              && last_condition != Some(condition)
-            {
-              let _write = write!(text, "; branch {condition}");
-              last_condition = Some(condition);
-            }
+          }
+          if let Some(condition) = condition {
+            let _write = write!(text, "; branch {condition}");
           }
           text.push('\n');
         }

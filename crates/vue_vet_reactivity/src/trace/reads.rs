@@ -1,15 +1,12 @@
 //! Tracking-scope reads: collection, guards, branch coverage, and classification.
 
-use std::{
-  collections::{BTreeMap, BTreeSet},
-  fmt::Write,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use oxc_ast::{
   AstKind,
   ast::{
-    Argument, BinaryOperator, BindingPattern, Expression, FunctionBody, IdentifierReference,
-    LogicalOperator, Statement, TryStatement, UnaryOperator, VariableDeclarationKind,
+    Argument, BindingPattern, Expression, FunctionBody, IdentifierReference, Statement,
+    TryStatement, VariableDeclarationKind,
   },
 };
 use oxc_semantic::{NodeId, Semantic};
@@ -76,7 +73,6 @@ impl RawReactiveRead {
 pub(super) struct RawGuard {
   read: RawReactiveRead,
   role: ReactiveGuardRole,
-  condition: Option<String>,
 }
 
 pub(super) fn collect_scope_reads(
@@ -420,148 +416,24 @@ fn push_guard_reads(
   reads: &[RawReactiveRead],
   predicate: &Expression<'_>,
   role: ReactiveGuardRole,
-  branch: Option<bool>,
 ) {
   guards.conditional = true;
   let mut aliases = Vec::new();
   collect_guard_inputs(semantic, predicate, &mut aliases);
   let predicate_span = predicate.span();
-  let mut normalized = None;
   for read in reads.iter().filter(|read| {
     !read.outside_tracking
       && (span_contains(predicate_span, read.span)
         || (read.caller_hops.is_empty() && aliases.contains(&read.span)))
   }) {
-    if let Some(existing) = guards.reactive.iter_mut().find(|guard| {
+    if !guards.reactive.iter().any(|guard| {
       guard.read.binding == read.binding
         && guard.read.property == read.property
         && guard.read.span == read.span
     }) {
-      // A single input row cannot represent the conjunction of distinct
-      // ancestors fed by the same snapshot without losing evidence.
-      existing.condition = None;
-      continue;
+      guards.reactive.push(RawGuard { read: read.clone(), role });
     }
-    let condition = branch.and_then(|expected| {
-      normalized
-        .get_or_insert_with(|| normalize_predicate(semantic, reads, predicate, expected))
-        .clone()
-    });
-    guards.reactive.push(RawGuard { read: read.clone(), role, condition });
   }
-}
-
-/// Model source shape, not JavaScript equivalence. In particular, do not
-/// commute conjunctions (order affects tracking) or infer runtime types.
-#[cold]
-#[inline(never)]
-fn normalize_predicate(
-  semantic: &Semantic<'_>,
-  reads: &[RawReactiveRead],
-  expr: &Expression<'_>,
-  expected: bool,
-) -> Option<String> {
-  let mut text = String::new();
-  write_predicate(semantic, reads, expr, 8, &mut text)?;
-  text.push_str(if expected { " is true" } else { " is false" });
-  Some(text)
-}
-
-fn write_predicate(
-  semantic: &Semantic<'_>,
-  reads: &[RawReactiveRead],
-  expr: &Expression<'_>,
-  depth: u8,
-  text: &mut String,
-) -> Option<()> {
-  let next = depth.checked_sub(1)?;
-  match predicate_operand(expr) {
-    Expression::LogicalExpression(logical) if logical.operator == LogicalOperator::And => {
-      write_predicate(semantic, reads, &logical.left, next, text)?;
-      text.push_str(" && ");
-      write_predicate(semantic, reads, &logical.right, next, text)?;
-    }
-    Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::LogicalNot => {
-      text.push_str("!(");
-      write_predicate(semantic, reads, &unary.argument, next, text)?;
-      text.push(')');
-    }
-    Expression::BinaryExpression(binary) => {
-      let operator = match binary.operator {
-        BinaryOperator::StrictEquality => " === ",
-        BinaryOperator::StrictInequality => " !== ",
-        BinaryOperator::LessThan => " < ",
-        BinaryOperator::LessEqualThan => " <= ",
-        BinaryOperator::GreaterThan => " > ",
-        BinaryOperator::GreaterEqualThan => " >= ",
-        _ => return None,
-      };
-      write_predicate_read(semantic, reads, &binary.left, text)?;
-      text.push_str(operator);
-      let strict = matches!(
-        binary.operator,
-        BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
-      );
-      match predicate_operand(&binary.right) {
-        Expression::NumericLiteral(value) if value.value.is_finite() => {
-          write!(text, "{}", value.value).ok()?;
-        }
-        Expression::StringLiteral(value) if strict && value.value.len() <= 64 => {
-          write!(text, "{:?}", value.value.as_str()).ok()?;
-        }
-        Expression::BooleanLiteral(value) if strict => {
-          text.push_str(if value.value { "true" } else { "false" });
-        }
-        _ => return None,
-      }
-    }
-    _ => write_predicate_read(semantic, reads, expr, text)?,
-  }
-  (text.len() <= 256).then_some(())
-}
-
-fn predicate_operand<'a, 'b>(mut expr: &'a Expression<'b>) -> &'a Expression<'b> {
-  while let Expression::ParenthesizedExpression(paren) = expr {
-    expr = &paren.expression;
-  }
-  expr
-}
-
-fn write_predicate_read(
-  semantic: &Semantic<'_>,
-  reads: &[RawReactiveRead],
-  expr: &Expression<'_>,
-  text: &mut String,
-) -> Option<()> {
-  let expr = predicate_operand(expr);
-  let (direct, snapshot) = match expr {
-    Expression::Identifier(reference) => (reference.span, guard_snapshot_read(semantic, reference)),
-    Expression::StaticMemberExpression(member)
-      if !member.optional && member.object.get_identifier_reference().is_some() =>
-    {
-      (member.span, None)
-    }
-    _ => return None,
-  };
-  let mut matched = reads.iter().filter(|read| {
-    !read.outside_tracking
-      && read.caller_hops.is_empty()
-      && (read.span == direct || snapshot == Some(read.span))
-  });
-  let read = matched.next()?;
-  if matched.next().is_some() || read.binding.contains('@') {
-    return None;
-  }
-  let size = read.binding.len() + read.property.as_ref().map_or(0, |property| property.len() + 1);
-  if size > 96 {
-    return None;
-  }
-  text.push_str(&read.binding);
-  if let Some(property) = &read.property {
-    text.push('.');
-    text.push_str(property);
-  }
-  Some(())
 }
 
 /// A local constant snapshot can feed a predicate without a second Vue read.
@@ -590,7 +462,7 @@ fn collect_guard_inputs(semantic: &Semantic<'_>, expr: &Expression<'_>, spans: &
   }
 }
 
-fn guard_snapshot_read(
+pub(super) fn guard_snapshot_read(
   semantic: &Semantic<'_>,
   reference: &IdentifierReference<'_>,
 ) -> Option<Span> {
@@ -673,7 +545,7 @@ fn collect_prefix_early_exits(
           && guard.alternate.is_none()
           && single_exit(&guard.consequent).is_some_and(|exit| exits_before_read(exits, exit)) =>
       {
-        push_guard_reads(semantic, guards, reads, &guard.test, ReactiveGuardRole::EarlyExit, None);
+        push_guard_reads(semantic, guards, reads, &guard.test, ReactiveGuardRole::EarlyExit);
       }
       Statement::BlockStatement(block) => {
         collect_prefix_early_exits(semantic, &block.body, read_start, reads, guards, exits);
@@ -796,7 +668,6 @@ fn path_guards(
             reads,
             &statement.test,
             ReactiveGuardRole::BranchTest,
-            Some(span_contains(statement.consequent.span(), read.span)),
           );
         }
       }
@@ -820,7 +691,6 @@ fn path_guards(
             reads,
             &expression.test,
             ReactiveGuardRole::BranchTest,
-            Some(span_contains(expression.consequent.span(), read.span)),
           );
         }
       }
@@ -833,7 +703,6 @@ fn path_guards(
           reads,
           &expression.left,
           ReactiveGuardRole::ShortCircuit,
-          None,
         );
       }
       AstKind::SwitchCase(case) if span_contains(case.span, read.span) => {
@@ -845,7 +714,6 @@ fn path_guards(
             reads,
             &switch_statement.discriminant,
             ReactiveGuardRole::SwitchDiscriminant,
-            None,
           );
         }
       }
@@ -1252,11 +1120,6 @@ fn classify_path_guards(input: &ClassifyRead<'_>) -> PathGuards {
     guards.conditional |= site.conditional;
     guards.reactive.extend(site.reactive);
   }
-  if !input.read.caller_hops.is_empty() {
-    for guard in &mut guards.reactive {
-      guard.condition = None;
-    }
-  }
   guards.reactive.sort_by_key(|guard| (guard.read.span.start, guard.role as u8));
   guards.reactive.dedup_by(|left, right| {
     left.role == right.role
@@ -1364,7 +1227,6 @@ fn classify_read(input: &ClassifyRead<'_>) -> ReactiveReadFact {
         property: guard.read.property,
         span: source_span(input.sfc_source, input.script_offset, guard.read.span),
         role: guard.role,
-        condition: guard.condition,
       })
       .collect(),
     guarded_by,

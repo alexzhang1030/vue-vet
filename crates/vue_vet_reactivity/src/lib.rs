@@ -18,7 +18,7 @@ pub use trace::{
   ModuleTraceState, NamedApiBag, TraceConfig, TraceModulesError, TraceModulesOptions,
   TraceModulesReport, TraceModulesStats, TracerPlugin, ValueBag, ValueBagEntry,
   flatten_named_api_bags, is_named_api_bag_callee, merge_declaration_implementation_summary,
-  named_api_bag, prepare_standalone_module_source, trace_modules,
+  named_api_bag, prepare_standalone_module_source, scoped_conditions, trace_modules,
   trace_modules_incremental_from_arcs, trace_modules_incremental_from_refs,
   trace_modules_incremental_with_options, trace_modules_with_options,
 };
