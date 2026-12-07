@@ -238,19 +238,25 @@ fn run_incremental_trace(
   persist_arcs: Option<&BTreeMap<&ModuleId, Arc<ModuleSource>>>,
 ) -> TraceModulesReport {
   let mut report = TraceModulesReport::default();
-  let mut seen = BTreeSet::new();
-  let unique = modules
-    .iter()
-    .copied()
-    .filter(|module| {
-      if seen.insert(&module.id) {
-        true
-      } else {
-        report.issues.push(TraceModulesError::DuplicateModule(module.id.clone()));
-        false
-      }
-    })
-    .collect::<Vec<_>>();
+  let deduplicated;
+  let unique = if modules.len() <= 1 {
+    modules
+  } else {
+    let mut seen = BTreeSet::new();
+    deduplicated = modules
+      .iter()
+      .copied()
+      .filter(|module| {
+        if seen.insert(&module.id) {
+          true
+        } else {
+          report.issues.push(TraceModulesError::DuplicateModule(module.id.clone()));
+          false
+        }
+      })
+      .collect::<Vec<_>>();
+    &deduplicated
+  };
   if unique.is_empty() && !subset_cache_emit(options, state) {
     state.entries.clear();
     state.linking = None;
@@ -258,7 +264,7 @@ fn run_incremental_trace(
     return report;
   }
 
-  let inputs = IncrementalInputs { unique: &unique, persist_arcs };
+  let inputs = IncrementalInputs { unique, persist_arcs };
   if unique.is_empty() || options.reuse_current_pool {
     return trace_modules_incremental_in_current_pool(inputs, links, state, report, options);
   }
@@ -422,14 +428,29 @@ fn trace_modules_incremental_in_current_pool(
       finish_unseeded_module(module, local_graph, plan, summary, persist)
     })
     .collect::<Vec<_>>();
-  outcomes.extend(
-    reparse_work
-      .into_par_iter()
-      .map(|(module, local_graph, plan, summary)| {
-        trace_dirty_module(module, local_graph, plan, summary, persist, &options.named_api_bags)
-      })
-      .collect::<Vec<_>>(),
-  );
+  match reparse_work.len() {
+    0 => {}
+    1 => {
+      if let Some((module, local_graph, plan, summary)) = reparse_work.pop() {
+        outcomes.push(trace_dirty_module(
+          module,
+          local_graph,
+          plan,
+          summary,
+          persist,
+          &options.named_api_bags,
+        ));
+      }
+    }
+    _ => outcomes.extend(
+      reparse_work
+        .into_par_iter()
+        .map(|(module, local_graph, plan, summary)| {
+          trace_dirty_module(module, local_graph, plan, summary, persist, &options.named_api_bags)
+        })
+        .collect::<Vec<_>>(),
+    ),
+  }
 
   let mut keep = reused_ids;
   keep.extend(report.modules.iter().map(|module| module.id.clone()));
@@ -491,6 +512,20 @@ fn phase_one_outcomes(
   named_api_bags: &[crate::NamedApiBag],
 ) -> Vec<Result<ModulePhaseOne, TraceModulesError>> {
   let config = crate::TraceConfig { named_api_bags };
+  let analyze = |module: &ModuleSource| {
+    analyze_module_phase_one_cached(
+      module,
+      state.entries.get(&module.id).map(|entry| (entry.source.as_ref(), &entry.summary)),
+      &config,
+    )
+  };
+  // A leaf edit needs neither a parallel dispatch nor a map to rejoin one
+  // outcome to one input. Attached and cached summaries use the same logic.
+  match unique {
+    [] => return Vec::new(),
+    [module] => return vec![analyze(module)],
+    _ => {}
+  }
   let need_parse = unique
     .iter()
     .copied()
@@ -501,16 +536,7 @@ fn phase_one_outcomes(
     .collect::<Vec<_>>();
   let mut parsed = need_parse
     .par_iter()
-    .map(|module| {
-      (
-        module.id.clone(),
-        analyze_module_phase_one_cached(
-          module,
-          state.entries.get(&module.id).map(|entry| (entry.source.as_ref(), &entry.summary)),
-          &config,
-        ),
-      )
-    })
+    .map(|module| (module.id.clone(), analyze(module)))
     .collect::<BTreeMap<_, _>>();
   unique
     .iter()

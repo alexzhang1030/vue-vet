@@ -83,7 +83,6 @@ fn reexport_chain(count: usize) -> (Vec<ModuleSource>, Vec<ModuleLink>) {
 /// locality win signal.
 #[divan::bench(sample_count = 5, sample_size = 1)]
 fn trace_warm_leaf_edit_1k_modules(bencher: divan::Bencher) {
-  let pool = worker_pool();
   let modules = synthetic_modules(1_000);
   let options = TraceModulesOptions {
     max_workers: 8,
@@ -93,10 +92,17 @@ fn trace_warm_leaf_edit_1k_modules(bencher: divan::Bencher) {
     ..Default::default()
   };
   let mut state = ModuleTraceState::default();
-  pool.install(|| {
-    let warmed = trace_modules_incremental_with_options(&modules, &[], &options, &mut state);
-    assert!(warmed.issues.is_empty(), "warm leaf-edit setup must trace: {:?}", warmed.issues);
-  });
+  // Join warmup workers before timing. The measured independent leaf has no
+  // parallel work; background steals and install/wakeup overhead should not
+  // be counted as analyzer work by the instruction simulator.
+  rayon::ThreadPoolBuilder::new()
+    .num_threads(8)
+    .build_scoped(rayon::ThreadBuilder::run, |pool| {
+      let warmed = pool
+        .install(|| trace_modules_incremental_with_options(&modules, &[], &options, &mut state));
+      assert!(warmed.issues.is_empty(), "warm leaf-edit setup must trace: {:?}", warmed.issues);
+    })
+    .expect("benchmark warmup pool");
 
   let leaf_id = modules.last().expect("1k synthetic modules").id.clone();
   drop(modules);
@@ -104,24 +110,35 @@ fn trace_warm_leaf_edit_1k_modules(bencher: divan::Bencher) {
     "import { ref } from 'vue'; export const value999 = ref(1);",
     "import { ref } from 'vue'; export const value999 = ref(2);",
   ];
+  let probe = ModuleSource::standalone(
+    leaf_id.clone(),
+    "import { ref } from 'vue'; export const value999 = ref(3);",
+    "ts",
+    ScriptKind::Script,
+  );
+  let report = trace_modules_incremental_from_refs(&[&probe], &[], &options, &mut state);
+  assert!(report.issues.is_empty(), "warm leaf must trace: {:?}", report.issues);
+  assert_eq!(report.modules.len(), 1, "only the edited graph should be emitted");
+  assert_eq!(report.stats.reused_graphs, 999, "the other modules must be reused");
+  assert_eq!(report.stats.seeded_reparses, 0, "the leaf has no seeded phase-two work");
+  assert!(!report.stats.export_resolve_ran, "the edit must keep its linking surface");
+
   let edit = AtomicUsize::new(0);
   bencher.bench_local(|| {
-    pool.install(|| {
-      let sequence = edit.fetch_add(1, Ordering::Relaxed);
-      let next = sources
-        .get(sequence % sources.len())
-        .copied()
-        .unwrap_or("import { ref } from 'vue'; export const value999 = ref(1);");
-      let leaf = ModuleSource::standalone(leaf_id.clone(), next, "ts", ScriptKind::Script);
-      let report =
-        trace_modules_incremental_from_refs(divan::black_box(&[&leaf]), &[], &options, &mut state);
-      divan::black_box((
-        report.modules.len(),
-        report.stats.reused_graphs,
-        report.stats.seeded_reparses,
-        report.stats.export_resolve_ran,
-      ))
-    })
+    let sequence = edit.fetch_add(1, Ordering::Relaxed);
+    let next = sources
+      .get(sequence % sources.len())
+      .copied()
+      .unwrap_or("import { ref } from 'vue'; export const value999 = ref(1);");
+    let leaf = ModuleSource::standalone(leaf_id.clone(), next, "ts", ScriptKind::Script);
+    let report =
+      trace_modules_incremental_from_refs(divan::black_box(&[&leaf]), &[], &options, &mut state);
+    divan::black_box((
+      report.modules.len(),
+      report.stats.reused_graphs,
+      report.stats.seeded_reparses,
+      report.stats.export_resolve_ran,
+    ))
   });
 }
 

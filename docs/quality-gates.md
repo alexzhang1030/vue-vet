@@ -110,7 +110,10 @@ Canonical PR comparison uses CodSpeed (`just bench` / `just bench-codspeed-*`):
 - Module scaling: multi-sample 1k/5k bounded tracing in
   `vue_vet_reactivity` `module_scaling`, including
   `trace_warm_leaf_edit_1k_modules` (persistent `ModuleTraceState` + one
-  independent leaf). One-shot `trace_*` stay unarchived.
+  independent leaf). One-shot `trace_*` stay unarchived. The warm leaf test joins
+  its 8-worker warmup before timing. This isolates a single independent edit
+  from worker wake/steal costs. Do not directly compare this timing boundary to older
+  measurements that included the worker handoff.
 - Whole-project modes: `vue_vet_session` `whole_project`, with mixed Vue/TS
   trees exercising component imports, props, composables, dual scripts, and
   diagnostics. Covers cold/warm scans, script/dependency edits, JSON rendering

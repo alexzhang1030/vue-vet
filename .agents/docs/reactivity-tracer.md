@@ -54,6 +54,17 @@ The suppression uses resolved symbol identity plus a bounded structural
 reachability witness from arm entry. Unsupported forms keep the guard. Runtime
 measurements remain test oracles, not a runtime API.
 
+### Exceptional control flow
+
+Early-exit evidence refers to the region the read is in. A throw handled
+by a normally completing catch can skip the rest of its try body, but is
+not evidence that a read after the catch is skipped. Returns and throws
+enter a finally even when they would skip code after it. Only forward prior
+exits through a bounded, explicitly fall-through finalizer; a single
+return/throw in a catch can carry the incoming throw into the corresponding
+completion. This does not solve general exception reachability, implicit
+throws, or finalizer overrides.
+
 ### Implicit-evaluation gaps
 
 Constructors, tagged-template invocations, spread, and `for…of` may execute
