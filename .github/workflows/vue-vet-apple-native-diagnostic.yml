@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          test "$(git rev-parse HEAD^)" = fb650e7cd75ae6887edc77545ce744d1366a8943
+          git merge-base --is-ancestor fb650e7cd75ae6887edc77545ce744d1366a8943 HEAD
           rustc -Vv
           sw_vers
           xcodebuild -version
@@ -42,14 +42,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/native-target"
           for variant in control candidate; do
             (
               cd "$RUNNER_TEMP/$variant"
+              export CARGO_TARGET_DIR="$RUNNER_TEMP/native-target-$variant"
               echo "### $variant $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
-              cargo build -p vue-vet --release --target "$TARGET" --locked
+              cargo build -p vue-vet --release --target "$TARGET" --locked 2>&1 |
+                tee "$RUNNER_TEMP/native-diagnostic/$variant.build.log"
+              grep -q "Compiling.*vue_vet_vize" "$RUNNER_TEMP/native-diagnostic/$variant.build.log"
+              grep -q "Compiling.*vue-vet v" "$RUNNER_TEMP/native-diagnostic/$variant.build.log"
               binary="$CARGO_TARGET_DIR/$TARGET/release/vue-vet"
               test -s "$binary"
+              shasum -a 256 "$binary" | tee "$RUNNER_TEMP/native-diagnostic/$variant.sha256.txt"
               output="$RUNNER_TEMP/native-diagnostic/$variant.size.json"
               # Record budget misses for analysis, without touching the real PR gate.
               python scripts/native_size.py --binary "$binary" --target "$TARGET" \
@@ -57,14 +61,21 @@ jobs:
               python -m json.tool "$output" | tee -a "$GITHUB_STEP_SUMMARY"
             )
           done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apple-arm64-stock-measurements
+          path: |
+            ${{ runner.temp }}/native-diagnostic/*.size.json
+            ${{ runner.temp }}/native-diagnostic/*.sha256.txt
+          retention-days: 3
       - name: Generate separate diagnostic-only linker maps
         shell: bash
         run: |
           set -euo pipefail
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/native-target"
           for variant in control candidate; do
             (
               cd "$RUNNER_TEMP/$variant"
+              export CARGO_TARGET_DIR="$RUNNER_TEMP/native-target-$variant"
               cargo rustc -p vue-vet --bin vue-vet --release --target "$TARGET" --locked -- \
                 -C "link-arg=-Wl,-map,$RUNNER_TEMP/native-diagnostic/$variant.map"
               test -s "$RUNNER_TEMP/native-diagnostic/$variant.map"
