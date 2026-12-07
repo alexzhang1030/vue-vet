@@ -7,6 +7,7 @@ use oxc_ast::{
 };
 use oxc_semantic::Semantic;
 use oxc_span::{GetSpan, Span};
+use oxc_syntax::number::ToJsString;
 use vue_vet_core::{ReactiveGuardRole, ScopeExplain, ScopeExplainDep, SourceSpan};
 
 use super::{ModuleSource, reads::guard_snapshot_read, summary::visit_module_semantic};
@@ -145,7 +146,9 @@ impl PredicateWriter<'_, '_> {
         );
         match operand(&binary.right) {
           Expression::NumericLiteral(value) if value.value.is_finite() => {
-            write!(self.text, "{}", value.value).ok()?;
+            // Reuse Oxc's JavaScript number printer instead of linking the
+            // Rust float Display/precision machinery into the cold compare path.
+            self.text.push_str(&value.value.to_js_string());
           }
           Expression::StringLiteral(value) if strict && value.value.len() <= 64 => {
             write!(self.text, "{:?}", value.value.as_str()).ok()?;

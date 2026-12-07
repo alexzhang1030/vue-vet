@@ -547,13 +547,20 @@ const label = computed(() => {
   let after = source.replace(">= 120", ">= 240");
   let formatting = source.replace(
     r#"status === "ready" && samples >= 120"#,
-    "((status) === ('ready'))  &&\r\n   ((samples) >= (1_20))",
+    "((status) === ('ready'))  &&\r\n   ((samples) >= (1.2e2))",
   );
   let before = TempProject::new("scope-before-heatmap", source);
   let moved = TempProject::new("scope-after-heatmap-format", &formatting);
   let diff = scope_diff_json(&before, &moved);
   assert_eq!(diff.pointer("/changes"), Some(&serde_json::json!([])), "{diff}");
   assert_eq!(diff.pointer("/uncompared_predicates"), Some(&serde_json::json!([])), "{diff}");
+  let fraction = source.replace(">= 120", ">= 120.5");
+  let fraction_after = TempProject::new("scope-after-fraction-threshold", &fraction);
+  let fraction_diff = scope_diff_json(&before, &fraction_after);
+  assert_eq!(
+    fraction_diff.pointer("/changes/0/after_condition").and_then(Value::as_str),
+    Some("stats.status === \"ready\" && stats.samples >= 120.5 is true"),
+  );
   let after = TempProject::new("scope-after-heatmap-threshold", &after);
   let diff = scope_diff_json(&before, &after);
   assert_eq!(
