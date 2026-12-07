@@ -520,11 +520,10 @@ analysis gaps or unpaired paths the change is `unknown`, not read absence.
 Location-only edits and repeated identical evidence do not count as changes.
 Generated offset identities are not matched (`unpaired_offset_paths`).
 Schema 2 additionally compares modeled branch predicates for a single
-matching tracked read on each side. Each `branch_test` guard may carry a
-`condition` object with a canonical `predicate`, the required boolean
-outcome `expected` (true for the consequent, false for the alternate), and
-the test's source `span`. The existing guard `span` still points at the
-reactive input. The subset is static reactive reads (including supported
+matching tracked read on each side. A modeled `branch_test` guard can
+include a readable `condition` such as `gate.value is false` for the
+alternate arm. The guard span still points at its reactive input, and the read
+retains its own span. The subset is static reactive reads (including supported
 local const snapshots), logical negation, ordered conjunctions, and
 strict equality or relational comparisons against supported literals.
 Only the expression shape is compared, ignoring whitespace, grouping

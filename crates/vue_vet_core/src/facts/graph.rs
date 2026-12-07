@@ -204,15 +204,6 @@ pub enum ReactiveDependencyKind {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct ReactiveGuardCondition {
-  /// Canonical, bounded source evidence; absent when the predicate is not modeled.
-  pub predicate: Option<Box<str>>,
-  /// True for the consequent, false for the alternate.
-  pub expected: bool,
-  pub span: SourceSpan,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ReactiveGuardFact {
   pub binding: String,
   pub property: Option<String>,
@@ -220,7 +211,7 @@ pub struct ReactiveGuardFact {
   #[serde(default)]
   pub role: ReactiveGuardRole,
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub condition: Option<Box<ReactiveGuardCondition>>,
+  pub condition: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -1,6 +1,9 @@
 //! Tracking-scope reads: collection, guards, branch coverage, and classification.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  fmt::Write,
+};
 
 use oxc_ast::{
   AstKind,
@@ -12,8 +15,8 @@ use oxc_ast::{
 use oxc_semantic::{NodeId, Semantic};
 use oxc_span::{GetSpan, Span};
 use vue_vet_core::{
-  ReactiveBindingFact, ReactiveGuardCondition, ReactiveGuardFact, ReactiveGuardRole,
-  ReactiveReadFact, ReactiveReadKind, ScriptKind,
+  ReactiveBindingFact, ReactiveGuardFact, ReactiveGuardRole, ReactiveReadFact, ReactiveReadKind,
+  ScriptKind,
 };
 
 use super::{
@@ -73,14 +76,7 @@ impl RawReactiveRead {
 pub(super) struct RawGuard {
   read: RawReactiveRead,
   role: ReactiveGuardRole,
-  condition: Option<Box<RawCondition>>,
-}
-
-#[derive(Debug)]
-struct RawCondition {
-  predicate: Option<Box<str>>,
-  expected: bool,
-  span: Span,
+  condition: Option<String>,
 }
 
 pub(super) fn collect_scope_reads(
@@ -441,17 +437,15 @@ fn push_guard_reads(
         && guard.read.property == read.property
         && guard.read.span == read.span
     }) {
-      if let Some(condition) = &mut existing.condition {
-        // The same snapshot can control several ancestors. A single input
-        // row cannot represent that conjunction without losing evidence.
-        condition.predicate = None;
-      }
+      // A single input row cannot represent the conjunction of distinct
+      // ancestors fed by the same snapshot without losing evidence.
+      existing.condition = None;
       continue;
     }
-    let condition = branch.map(|expected| {
-      let predicate =
-        normalized.get_or_insert_with(|| normalize_predicate(semantic, reads, predicate, 8));
-      Box::new(RawCondition { predicate: predicate.clone(), expected, span: predicate_span })
+    let condition = branch.and_then(|expected| {
+      normalized
+        .get_or_insert_with(|| normalize_predicate(semantic, reads, predicate, expected))
+        .clone()
     });
     guards.reactive.push(RawGuard { read: read.clone(), role, condition });
   }
@@ -459,62 +453,71 @@ fn push_guard_reads(
 
 /// Model source shape, not JavaScript equivalence. In particular, do not
 /// commute conjunctions (order affects tracking) or infer runtime types.
+#[cold]
+#[inline(never)]
 fn normalize_predicate(
   semantic: &Semantic<'_>,
   reads: &[RawReactiveRead],
   expr: &Expression<'_>,
+  expected: bool,
+) -> Option<String> {
+  let mut text = String::new();
+  write_predicate(semantic, reads, expr, 8, &mut text)?;
+  text.push_str(if expected { " is true" } else { " is false" });
+  Some(text)
+}
+
+fn write_predicate(
+  semantic: &Semantic<'_>,
+  reads: &[RawReactiveRead],
+  expr: &Expression<'_>,
   depth: u8,
-) -> Option<Box<str>> {
+  text: &mut String,
+) -> Option<()> {
   let next = depth.checked_sub(1)?;
-  let expr = predicate_operand(expr);
-  let render = |value| normalize_predicate(semantic, reads, value, next);
-  match expr {
+  match predicate_operand(expr) {
     Expression::LogicalExpression(logical) if logical.operator == LogicalOperator::And => {
-      let left = render(&logical.left)?;
-      let right = render(&logical.right)?;
-      let text = format!("{left} && {right}");
-      (text.len() <= 256).then(|| text.into_boxed_str())
+      write_predicate(semantic, reads, &logical.left, next, text)?;
+      text.push_str(" && ");
+      write_predicate(semantic, reads, &logical.right, next, text)?;
     }
     Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::LogicalNot => {
-      Some(format!("!({})", render(&unary.argument)?).into_boxed_str())
+      text.push_str("!(");
+      write_predicate(semantic, reads, &unary.argument, next, text)?;
+      text.push(')');
     }
     Expression::BinaryExpression(binary) => {
-      let left = predicate_read(semantic, reads, &binary.left)?;
-      let right = match predicate_operand(&binary.right) {
-        Expression::NumericLiteral(value) if value.value.is_finite() => value.value.to_string(),
-        Expression::StringLiteral(value)
-          if value.value.len() <= 64
-            && matches!(
-              binary.operator,
-              BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
-            ) =>
-        {
-          format!("{:?}", value.value.as_str())
-        }
-        Expression::BooleanLiteral(value)
-          if matches!(
-            binary.operator,
-            BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
-          ) =>
-        {
-          value.value.to_string()
-        }
-        _ => return None,
-      };
       let operator = match binary.operator {
-        BinaryOperator::StrictEquality => "===",
-        BinaryOperator::StrictInequality => "!==",
-        BinaryOperator::LessThan => "<",
-        BinaryOperator::LessEqualThan => "<=",
-        BinaryOperator::GreaterThan => ">",
-        BinaryOperator::GreaterEqualThan => ">=",
+        BinaryOperator::StrictEquality => " === ",
+        BinaryOperator::StrictInequality => " !== ",
+        BinaryOperator::LessThan => " < ",
+        BinaryOperator::LessEqualThan => " <= ",
+        BinaryOperator::GreaterThan => " > ",
+        BinaryOperator::GreaterEqualThan => " >= ",
         _ => return None,
       };
-      let text = format!("{left} {operator} {right}");
-      (text.len() <= 256).then(|| text.into_boxed_str())
+      write_predicate_read(semantic, reads, &binary.left, text)?;
+      text.push_str(operator);
+      let strict = matches!(
+        binary.operator,
+        BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+      );
+      match predicate_operand(&binary.right) {
+        Expression::NumericLiteral(value) if value.value.is_finite() => {
+          write!(text, "{}", value.value).ok()?
+        }
+        Expression::StringLiteral(value) if strict && value.value.len() <= 64 => {
+          write!(text, "{:?}", value.value.as_str()).ok()?
+        }
+        Expression::BooleanLiteral(value) if strict => {
+          text.push_str(if value.value { "true" } else { "false" })
+        }
+        _ => return None,
+      }
     }
-    _ => predicate_read(semantic, reads, expr),
+    _ => write_predicate_read(semantic, reads, expr, text)?,
   }
+  (text.len() <= 256).then_some(())
 }
 
 fn predicate_operand<'a, 'b>(mut expr: &'a Expression<'b>) -> &'a Expression<'b> {
@@ -524,11 +527,12 @@ fn predicate_operand<'a, 'b>(mut expr: &'a Expression<'b>) -> &'a Expression<'b>
   expr
 }
 
-fn predicate_read(
+fn write_predicate_read(
   semantic: &Semantic<'_>,
   reads: &[RawReactiveRead],
   expr: &Expression<'_>,
-) -> Option<Box<str>> {
+  text: &mut String,
+) -> Option<()> {
   let expr = predicate_operand(expr);
   let (direct, snapshot) = match expr {
     Expression::Identifier(reference) => (reference.span, guard_snapshot_read(semantic, reference)),
@@ -552,10 +556,12 @@ fn predicate_read(
   if size > 96 {
     return None;
   }
-  Some(read.property.as_ref().map_or_else(
-    || read.binding.as_str().into(),
-    |property| format!("{}.{property}", read.binding).into_boxed_str(),
-  ))
+  text.push_str(&read.binding);
+  if let Some(property) = &read.property {
+    text.push('.');
+    text.push_str(property);
+  }
+  Some(())
 }
 
 /// A local constant snapshot can feed a predicate without a second Vue read.
@@ -1248,9 +1254,7 @@ fn classify_path_guards(input: &ClassifyRead<'_>) -> PathGuards {
   }
   if !input.read.caller_hops.is_empty() {
     for guard in &mut guards.reactive {
-      if let Some(condition) = &mut guard.condition {
-        condition.predicate = None;
-      }
+      guard.condition = None;
     }
   }
   guards.reactive.sort_by_key(|guard| (guard.read.span.start, guard.role as u8));
@@ -1360,13 +1364,7 @@ fn classify_read(input: &ClassifyRead<'_>) -> ReactiveReadFact {
         property: guard.read.property,
         span: source_span(input.sfc_source, input.script_offset, guard.read.span),
         role: guard.role,
-        condition: guard.condition.map(|condition| {
-          Box::new(ReactiveGuardCondition {
-            predicate: condition.predicate,
-            expected: condition.expected,
-            span: source_span(input.sfc_source, input.script_offset, condition.span),
-          })
-        }),
+        condition: guard.condition,
       })
       .collect(),
     guarded_by,

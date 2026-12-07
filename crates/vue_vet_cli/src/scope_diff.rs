@@ -188,6 +188,8 @@ fn includes_guards(left: &ScopeExplainDep, right: &ScopeExplainDep) -> bool {
 /// Only claim a predicate edit for one read on each side, with a complete
 /// pairing of its modeled branch inputs. Existing kind/role claims are
 /// independent, and do not require this extra evidence.
+#[cold]
+#[inline(never)]
 fn predicate_change(before: &[ScopeExplainDep], after: &[ScopeExplainDep]) -> (bool, bool) {
   let has_branch = before
     .iter()
@@ -219,7 +221,7 @@ fn predicate_change(before: &[ScopeExplainDep], after: &[ScopeExplainDep]) -> (b
     {
       return (false, true);
     }
-    let Some((old, new)) = branch_evidence(guard).zip(branch_evidence(other)) else {
+    let Some((old, new)) = guard.condition.as_deref().zip(other.condition.as_deref()) else {
       return (false, true);
     };
     changed |= old != new;
@@ -231,11 +233,6 @@ fn same_branch_input(left: &ReactiveGuardFact, right: &ReactiveGuardFact) -> boo
   right.role == ReactiveGuardRole::BranchTest
     && left.binding == right.binding
     && left.property == right.property
-}
-
-fn branch_evidence(guard: &ReactiveGuardFact) -> Option<(&str, bool)> {
-  let condition = guard.condition.as_ref()?;
-  Some((condition.predicate.as_deref()?, condition.expected))
 }
 
 impl ScopeDiff<'_> {
@@ -280,7 +277,7 @@ impl ScopeDiff<'_> {
             "  {label} {}:{} — {}",
             read.span.line, read.span.column, read.reason_label
           );
-          let mut last_condition_span = None;
+          let mut last_condition = None;
           for guard in &read.guard_evidence {
             let property =
               guard.property.as_ref().map_or_else(String::new, |name| format!(".{name}"));
@@ -289,16 +286,11 @@ impl ScopeDiff<'_> {
               "; guard {}{property} at {}:{}",
               guard.binding, guard.span.line, guard.span.column
             );
-            if let Some(condition) = &guard.condition
-              && let Some(predicate) = &condition.predicate
-              && last_condition_span != Some(condition.span)
+            if let Some(condition) = guard.condition.as_deref()
+              && last_condition != Some(condition)
             {
-              let _write = write!(
-                text,
-                "; branch {predicate} is {} at {}:{}",
-                condition.expected, condition.span.line, condition.span.column
-              );
-              last_condition_span = Some(condition.span);
+              let _write = write!(text, "; branch {condition}");
+              last_condition = Some(condition);
             }
           }
           text.push('\n');

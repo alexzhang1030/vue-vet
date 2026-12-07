@@ -477,7 +477,7 @@ const label = computed(() => {
 }
 
 #[test]
-fn scope_before_compares_branch_arms_and_keeps_predicate_spans() {
+fn scope_before_compares_branch_arms_and_keeps_input_spans() {
   let source = "<script setup>\n\
     import { computed, ref } from 'vue'\n\
     const gate = ref(false)\n\
@@ -495,12 +495,14 @@ fn scope_before_compares_branch_arms_and_keeps_predicate_spans() {
     Some("evidence_changed")
   );
   for (side, expected) in [("before", true), ("after", false)] {
-    let evidence = format!("{metric}/{side}/0/guard_evidence/0/condition");
-    let path = |field| format!("{evidence}/{field}");
-    assert_eq!(diff.pointer(&path("predicate")).and_then(Value::as_str), Some("gate.value"));
-    assert_eq!(diff.pointer(&path("expected")).and_then(Value::as_bool), Some(expected));
+    let guard = format!("{metric}/{side}/0/guard_evidence/0");
+    let expected_condition = if expected { "gate.value is true" } else { "gate.value is false" };
     assert_eq!(
-      diff.pointer(&path("span/offset")).and_then(Value::as_u64),
+      diff.pointer(&format!("{guard}/condition")).and_then(Value::as_str),
+      Some(expected_condition)
+    );
+    assert_eq!(
+      diff.pointer(&format!("{guard}/span/offset")).and_then(Value::as_u64),
       source.find("gate.value").map(|offset| offset as u64)
     );
   }
@@ -548,10 +550,10 @@ const label = computed(() => {
     "{diff}"
   );
   for (side, n) in [("before", 120), ("after", 240)] {
-    let path = format!("/changes/0/{side}/0/guard_evidence/0/condition/predicate");
+    let path = format!("/changes/0/{side}/0/guard_evidence/0/condition");
     assert_eq!(
       diff.pointer(&path).and_then(Value::as_str),
-      Some(format!("stats.status === \"ready\" && stats.samples >= {n}").as_str()),
+      Some(format!("stats.status === \"ready\" && stats.samples >= {n} is true").as_str()),
       "{diff}"
     );
   }
