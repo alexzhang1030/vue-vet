@@ -137,7 +137,7 @@ pub struct ScriptOperandFact {
   pub binding_span: Option<SourceSpan>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ScriptBlockFacts {
   pub kind: ScriptKind,
   pub language: String,
@@ -172,6 +172,32 @@ pub struct ScriptBlockFacts {
   /// `export *`). Type-only named exports (`export type`, `export interface`) are omitted.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub runtime_export_spans: Vec<SourceSpan>,
+}
+
+impl Clone for ScriptBlockFacts {
+  // The same deep-clone implementation is used directly and by Vec's
+  // clone loop. Do not duplicate it in each native codegen path.
+  #[inline(never)]
+  fn clone(&self) -> Self {
+    Self {
+      kind: self.kind,
+      language: self.language.clone(),
+      imports: self.imports.clone(),
+      bindings: self.bindings.clone(),
+      calls: self.calls.clone(),
+      member_writes: self.member_writes.clone(),
+      destructures: self.destructures.clone(),
+      top_level_await_ends: self.top_level_await_ends.clone(),
+      operands: self.operands.clone(),
+      lifetime: self.lifetime.clone(),
+      source_contracts: self.source_contracts.clone(),
+      template_ref_demands: self.template_ref_demands.clone(),
+      reactivity_graph: std::sync::Arc::clone(&self.reactivity_graph),
+      vapor: self.vapor,
+      open_span: self.open_span,
+      runtime_export_spans: self.runtime_export_spans.clone(),
+    }
+  }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
