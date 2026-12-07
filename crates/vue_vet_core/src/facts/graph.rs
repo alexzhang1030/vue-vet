@@ -395,7 +395,10 @@ pub struct ReactivityEffectFact {
 /// ternary `Known` exports, empty-path pending composable fields).
 /// v41: same-file lost-notification source/view/path facts (`source_views`,
 /// `notification_bypasses`) for shallow nested writes and `toRaw` proxy bypasses.
-pub const REACTIVITY_GRAPH_VERSION: u32 = 41;
+/// v42: branch coverage requires same-symbol reached witnesses; a modeled
+/// control-flow guard can classify a read as conditional without a reactive guard.
+/// Direct same-body constant snapshots preserve their original guard-read spans.
+pub const REACTIVITY_GRAPH_VERSION: u32 = 42;
 
 const fn default_reactivity_graph_version() -> u32 {
   1

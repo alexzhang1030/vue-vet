@@ -28,7 +28,7 @@ pub(super) const fn span_contains(outer: SpanRange, inner: SpanRange) -> bool {
   outer.start <= inner.start && outer.end >= inner.end
 }
 
-/// True when both arms of a branch pair contain a same-identity in-tracking read.
+/// True when each arm has a same-identity, in-tracking read witnessed as reached.
 ///
 /// Used so `cond ? x.value : x.value` / `if (c) x.value; else x.value` do not
 /// attach [`vue_vet_core::ReactiveGuardRole::BranchTest`] — every path still tracks `x`.
@@ -44,6 +44,7 @@ pub(super) fn branch_pair_covers_read<R: BranchReadView>(
   target_property: Option<&str>,
   left: SpanRange,
   right: Option<SpanRange>,
+  reaches: impl Fn(&R, SpanRange) -> bool,
 ) -> bool {
   let Some(right) = right else {
     return false;
@@ -55,12 +56,16 @@ pub(super) fn branch_pair_covers_read<R: BranchReadView>(
   };
   let occurrence_span =
     |candidate: &R| SpanRange { start: candidate.span_start(), end: candidate.span_end() };
-  let in_left = reads
-    .iter()
-    .any(|candidate| matches_id(candidate) && span_contains(left, occurrence_span(candidate)));
-  let in_right = reads
-    .iter()
-    .any(|candidate| matches_id(candidate) && span_contains(right, occurrence_span(candidate)));
+  let in_left = reads.iter().any(|candidate| {
+    matches_id(candidate)
+      && span_contains(left, occurrence_span(candidate))
+      && reaches(candidate, left)
+  });
+  let in_right = reads.iter().any(|candidate| {
+    matches_id(candidate)
+      && span_contains(right, occurrence_span(candidate))
+      && reaches(candidate, right)
+  });
   in_left && in_right
 }
 
@@ -103,6 +108,16 @@ mod tests {
     outside: bool,
   ) -> TestRead {
     TestRead { binding, property, start, end, outside }
+  }
+
+  fn branch_pair_covers_read(
+    reads: &[TestRead],
+    binding: &str,
+    property: Option<&str>,
+    left: SpanRange,
+    right: Option<SpanRange>,
+  ) -> bool {
+    super::branch_pair_covers_read(reads, binding, property, left, right, |_, _| true)
   }
 
   #[test]

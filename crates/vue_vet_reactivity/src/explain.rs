@@ -189,10 +189,14 @@ fn dep_from_read(read: &vue_vet_core::ReactiveReadFact) -> ScopeExplainDep {
   };
   let (reason, reason_label) = match read.kind {
     ReactiveReadKind::Unconditional => {
-      (ScopeTrackReason::Unconditional, "always tracked while this scope runs")
+      (ScopeTrackReason::Unconditional, "synchronous read with no inferred control-flow guard")
     }
+    ReactiveReadKind::Conditional if read.guards.is_empty() => (
+      ScopeTrackReason::Conditional,
+      "synchronous read behind a control-flow guard; no reactive guard identified",
+    ),
     ReactiveReadKind::Conditional => {
-      (ScopeTrackReason::Conditional, "tracked only on some control-flow paths")
+      (ScopeTrackReason::Conditional, "synchronous read behind a control-flow guard")
     }
     ReactiveReadKind::AfterAwait => (ScopeTrackReason::AfterAwait, "not tracked (after await)"),
     ReactiveReadKind::OutsideTracking => (
@@ -220,6 +224,7 @@ fn dep_from_read(read: &vue_vet_core::ReactiveReadFact) -> ScopeExplainDep {
     reason_label: reason_label.into(),
     span: read.span,
     guards,
+    guard_evidence: read.guards.clone(),
   }
 }
 
@@ -254,9 +259,7 @@ fn scope_summary(
   }
   if tracks.is_empty() && uncertain.is_empty() {
     if does_not_track.is_empty() {
-      return format!(
-        "`{who}` has no known reactive dependency — Vue will not re-run it when state changes"
-      );
+      return format!("`{who}` has no known reactive dependency in the analyzed scope");
     }
     return format!(
       "`{who}` has no known tracked dependency ({} read(s) outside tracking)",
@@ -274,7 +277,7 @@ fn scope_summary(
   let conditional = tracks.len().saturating_sub(unconditional);
   let mut parts = vec![format!("`{who}` tracks {} dependency path(s)", tracks.len())];
   if unconditional > 0 {
-    parts.push(format!("{unconditional} unconditional"));
+    parts.push(format!("{unconditional} with no modeled guard"));
   }
   if conditional > 0 {
     parts.push(format!("{conditional} conditional"));

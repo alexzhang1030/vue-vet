@@ -96,9 +96,20 @@ pub fn render_scope_explain_text(explain: &ScopeExplain) -> String {
       output.push_str(&dep.path);
       output.push_str(" — ");
       output.push_str(&dep.reason_label);
-      if !dep.guards.is_empty() {
-        output.push_str(" (guards: ");
-        output.push_str(&dep.guards.join(", "));
+      let _ = write!(output, " at {}:{}", dep.span.line, dep.span.column);
+      if !dep.guard_evidence.is_empty() {
+        output.push_str(" (guard reads: ");
+        for (index, guard) in dep.guard_evidence.iter().enumerate() {
+          if index > 0 {
+            output.push_str(", ");
+          }
+          output.push_str(&guard.binding);
+          if let Some(property) = &guard.property {
+            output.push('.');
+            output.push_str(property);
+          }
+          let _ = write!(output, " at {}:{}", guard.span.line, guard.span.column);
+        }
         output.push(')');
       }
       output.push('\n');
@@ -406,6 +417,7 @@ mod tests {
         reason_label: "not tracked (outside active tracking: then/nextTick/callback)".into(),
         span: SourceSpan { offset: 12, length: 5, line: 3, column: 3 },
         guards: Vec::new(),
+        guard_evidence: Vec::new(),
       }],
       uncertain: vec!["maybeRoot".into()],
       unknown_calls: Vec::new(),

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::edits::TextEdit;
+use crate::facts::ReactiveGuardFact;
 use crate::groups::RuleGroupId;
 use crate::identity::FileId;
 
@@ -288,6 +289,9 @@ pub struct ScopeExplainDep {
   pub span: SourceSpan,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub guards: Vec<String>,
+  /// Source spans of the reactive guard reads, not predicate truth values.
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  pub guard_evidence: Vec<ReactiveGuardFact>,
 }
 
 /// Static explanation of what a tracking scope depends on (and what it does not).

@@ -143,7 +143,7 @@ fn explain_scope_answers_would_vue_rerun() {
       .get("summary")
       .and_then(Value::as_str)
       .is_some_and(|summary| summary.contains("no known reactive dependency")),
-    "scope explain must state Vue will not re-run: {stdout}"
+    "scope explain must describe the absence of known dependencies: {stdout}"
   );
   assert!(parsed.get("diagnostics").is_none(), "explain-scope must not emit a scan report");
 
@@ -209,4 +209,64 @@ fn explain_scope_rejects_unknown_queries() {
     stderr.contains("no tracking scope matched"),
     "stderr must say no scope matched: {stderr}"
   );
+}
+
+#[test]
+#[expect(clippy::panic, reason = "malformed explain-scope JSON must fail the integration test")]
+fn explain_scope_distinguishes_hoisted_and_guarded_heatmap_reads() {
+  let source = concat!(
+    "<script setup lang=\"ts\">\r\n",
+    "import { computed, reactive } from 'vue';\r\n",
+    "const stats = reactive({ samples: 119, frameP95: 20 });\r\n",
+    "const eager = computed(() => {\r\n",
+    "  const frame = stats.frameP95;\r\n",
+    "  if (stats.samples < 120) return '采样中';\r\n",
+    "  return frame > 24 ? 'over budget' : 'smooth';\r\n",
+    "});\r\n",
+    "const guarded = computed(() => {\r\n",
+    "  const samples = stats.samples;\r\n",
+    "  if (samples < 120) return '采样中';\r\n",
+    "  return stats.frameP95 > 24 ? 'over budget' : 'smooth';\r\n",
+    "});\r\n</script>\r\n<template>{{ eager }} / {{ guarded }}</template>\r\n",
+  );
+  let project = TempProject::new("scope-branch-proof", source);
+  let path = project.source_path();
+  for (binding, reason, read_offset) in [
+    ("eager", "unconditional", source.find("stats.frameP95")),
+    ("guarded", "conditional", source.rfind("stats.frameP95")),
+  ] {
+    let output = run(&[
+      path.to_string_lossy().as_ref(),
+      "--no-cache",
+      "--explain-scope",
+      binding,
+      "--format",
+      "json",
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{binding}: {stdout}");
+    let Ok(parsed) = serde_json::from_str::<Value>(&stdout) else {
+      panic!("invalid JSON: {stdout}");
+    };
+    let Some(metric) = parsed
+      .get("tracks")
+      .and_then(Value::as_array)
+      .and_then(|tracks| tracks.iter().find(|item| item["path"] == "stats.frameP95"))
+    else {
+      panic!("frameP95 not traced: {stdout}");
+    };
+    assert_eq!(metric["reason"], reason, "{stdout}");
+    assert_eq!(metric["span"]["offset"].as_u64(), read_offset.map(|offset| offset as u64));
+    if binding == "guarded" {
+      let guard = &metric["guard_evidence"][0];
+      assert_eq!(guard["role"], "early_exit");
+      assert_eq!(guard["property"], "samples");
+      assert_eq!(
+        guard["span"]["offset"].as_u64(),
+        source.rfind("stats.samples").map(|offset| offset as u64)
+      );
+    } else {
+      assert!(metric.get("guard_evidence").is_none(), "{stdout}");
+    }
+  }
 }

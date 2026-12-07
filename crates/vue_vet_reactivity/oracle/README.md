@@ -76,6 +76,8 @@ Runtime contract oracles (Node, frozen Vue 3.5.40 lock) live beside this
 onTrack suite: `lifetime-runs.mjs`, `source-contracts.mjs`,
 `lost-notification-runs.mjs`, and `cleanup-identity-runs.mjs`.
 `just oracle-all` runs every premise script. They are not onTrack JSON.
+`branch-coverage.mjs` checks all four nested-branch inputs and the Heatmap
+badge's before/after threshold behavior on the pinned Vue runtime.
 
 ## Refresh expected JSON
 

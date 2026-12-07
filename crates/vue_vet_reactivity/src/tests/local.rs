@@ -2010,3 +2010,127 @@ fn untyped_composable_param_value_stays_uncertain() {
     graph.scopes
   );
 }
+
+#[test]
+fn branch_coverage_requires_a_reached_read_in_each_arm() {
+  let cases = [
+    (
+      "nested ternary",
+      "const label = computed(() => outer.value ? metric.value : inner.value ? metric.value : 0);",
+    ),
+    (
+      "short circuit",
+      "const label = computed(() => outer.value ? metric.value : inner.value && metric.value);",
+    ),
+    (
+      "early return",
+      "const label = computed(() => { if (outer.value) return metric.value; else { if (inner.value) return 0; return metric.value; } });",
+    ),
+    (
+      "await",
+      "const label = computed(async () => { if (outer.value) return metric.value; else { await 0; return metric.value; } });",
+    ),
+    (
+      "pause tracking",
+      "const label = computed(() => { if (outer.value) return metric.value; else { pauseTracking(); return metric.value; } });",
+    ),
+    (
+      "shadowed binding",
+      "const label = computed(() => { if (outer.value) return metric.value; else { const metric = ref(0); return metric.value; } });",
+    ),
+    (
+      "bounded helper under a nested condition",
+      "function read() { return metric.value; } const label = computed(() => outer.value ? read() : inner.value ? read() : 0);",
+    ),
+  ];
+  let prefix = "import { computed, ref, pauseTracking } from 'vue';\n\
+                const outer = ref(false); const inner = ref(false); const metric = ref(1);\n";
+  for (name, getter) in cases {
+    let source = format!("{prefix}{getter}");
+    let graph = graph(&source);
+    let reads: Vec<_> = graph
+      .scopes
+      .iter()
+      .filter(|scope| scope.binding.as_deref() == Some("label"))
+      .flat_map(|scope| &scope.reads)
+      .filter(|read| read.binding == "metric")
+      .collect();
+    assert!(!reads.is_empty(), "{name}: must still trace the metric");
+    assert!(
+      reads.iter().all(|read| read.kind != ReactiveReadKind::Unconditional),
+      "{name}: a syntactic occurrence is not an all-arm read: {reads:?}"
+    );
+    let guard =
+      reads.first().and_then(|read| read.guards.iter().find(|guard| guard.binding == "outer"));
+    assert_eq!(
+      guard.map(|guard| guard.span.offset),
+      source.find("outer.value"),
+      "{name}: keep the outer branch guard at its exact source span: {reads:?}"
+    );
+  }
+}
+
+#[test]
+fn plain_control_flow_guard_is_not_invented_as_a_vue_dependency() {
+  for getter in [
+    "const label = computed(() => gate ? metric.value : 0);",
+    "const label = computed(() => { if (!gate) return 0; return metric.value; });",
+    "function read() { return metric.value; } const label = computed(() => gate && read());",
+  ] {
+    let source = format!(
+      "import {{ computed, ref }} from 'vue';\n\
+       declare const gate: boolean; const metric = ref(1); {getter}"
+    );
+    let graph = graph(&source);
+    let read = graph
+      .scopes
+      .iter()
+      .filter(|scope| scope.binding.as_deref() == Some("label"))
+      .flat_map(|scope| &scope.reads)
+      .find(|read| read.binding == "metric");
+    assert_eq!(
+      read.map(|read| (read.kind, read.guards.len(), read.guarded_by.as_deref())),
+      Some((ReactiveReadKind::Conditional, 0, None)),
+      "{getter}"
+    );
+  }
+}
+
+#[test]
+fn guard_snapshot_requires_same_function_const_and_direct_source() {
+  for (declarations, expected) in [
+    ("const gate = stats.samples;", Some("samples")),
+    ("let gate = stats.samples; gate = 0;", None),
+    ("const gate = normalize(stats.samples);", None),
+    ("const gate = stats.samples; { const gate = 0;", None),
+  ] {
+    let nested = declarations.ends_with("{ const gate = 0;");
+    let end = if nested { "}" } else { "" };
+    let source = format!(
+      "import {{ computed, reactive }} from 'vue';\n\
+       declare function normalize(value: number): number;\n\
+       const stats = reactive({{ samples: 1, frameP95: 20 }});\n\
+       const label = computed(() => {{ {declarations}\n\
+       if (gate > 0) return stats.frameP95; {end} return 0; }});"
+    );
+    let graph = graph(&source);
+    let read = graph
+      .scopes
+      .iter()
+      .filter(|scope| scope.binding.as_deref() == Some("label"))
+      .flat_map(|scope| &scope.reads)
+      .find(|read| read.property.as_deref() == Some("frameP95"));
+    assert_eq!(read.map(|read| read.kind), Some(ReactiveReadKind::Conditional));
+    assert_eq!(
+      read.and_then(|read| read.guards.first()).and_then(|guard| guard.property.as_deref()),
+      expected,
+      "{declarations}: only a proven direct source is guard evidence"
+    );
+    if expected.is_some() {
+      assert_eq!(
+        read.and_then(|read| read.guards.first()).map(|guard| guard.span.offset),
+        source.find("stats.samples")
+      );
+    }
+  }
+}
