@@ -178,8 +178,15 @@ fn proves_sfc_argument_local(sfc: &vue_vet_vize::AnalyzedSfc, source: &str, bind
   };
   // Backstop shorthand and escaped references in other SFC blocks (including
   // CSS v-bind) even when the normal read join did not emit a fact.
-  for raw in [prefix, suffix] {
-    if raw.contains(binding) || raw.bytes().any(|byte| matches!(byte, b'\\' | b'&')) {
+  let binding = binding.as_bytes();
+  if binding.is_empty() || binding.len() > 128 {
+    return false;
+  }
+  for raw in [prefix.as_bytes(), suffix.as_bytes()] {
+    if raw.len() > 64 * 1024
+      || raw.iter().any(|&byte| matches!(byte, b'\\' | b'&'))
+      || raw.windows(binding.len()).any(|window| window == binding)
+    {
       return false;
     }
   }
@@ -194,7 +201,7 @@ fn proves_sfc_argument_local(sfc: &vue_vet_vize::AnalyzedSfc, source: &str, bind
   template.expressions.iter().all(|expression| {
     let text = expression.expression.trim();
     expression.identifiers.as_ref().is_some_and(|names| {
-      names.iter().all(|name| name != binding)
+      names.iter().all(|name| name.as_bytes() != binding)
         && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
     })
   })

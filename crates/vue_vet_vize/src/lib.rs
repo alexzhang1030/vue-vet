@@ -75,6 +75,8 @@ pub fn analyze_sfc_with_facts(path: &Path, source: &str) -> Result<AnalyzedSfc, 
 /// # Errors
 ///
 /// Returns the same parse / template / script errors as [`analyze_sfc_with_facts`].
+// Keep full scans and opt-in warm scoped proof on the same compiled parser path.
+#[inline(never)]
 pub fn analyze_sfc_facts_reusing(
   path: &Path,
   source: &str,

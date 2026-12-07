@@ -561,7 +561,7 @@ followed. For Vue SFCs, the committed facts must also show one script and
 no binding escape through a plain inline template. A template rendering only
 the computed result is supported. If a warm cache has no file facts, the
 comparison rebuilds them only from its immutable source snapshot. Missing
-or incomplete proof, external templates, a second script, and opaque
+or incomplete proof, unusually large non-script blocks, external templates, a second script, and opaque
 template expressions are not followed. Renaming
 only the helper parameter does not change evidence;
 normalized paths use the caller binding (for example, `stats.samples`).
