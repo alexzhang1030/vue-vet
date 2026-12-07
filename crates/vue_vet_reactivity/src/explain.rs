@@ -51,6 +51,19 @@ pub fn explain_tracking_scope(module_id: &str, scope: &TrackingScopeFact) -> Sco
   }
 }
 
+/// Sort small references by the explain result's stable order before
+/// materializing the substantially larger, owned result DTOs.
+#[must_use]
+#[cold]
+pub fn explain_tracking_scopes_ordered(
+  mut matches: Vec<(&str, &TrackingScopeFact)>,
+) -> Vec<ScopeExplain> {
+  matches.sort_by_key(|&(module, scope)| {
+    (module, scope.span.offset, scope_kind_label(scope.kind), scope.callee.as_str())
+  });
+  matches.into_iter().map(|(module, scope)| explain_tracking_scope(module, scope)).collect()
+}
+
 /// Select scopes in a graph matching a human query.
 ///
 /// Supported forms (case-sensitive for names):
@@ -326,6 +339,32 @@ mod tests {
       guarded_by: None,
       span: span(offset),
     }
+  }
+
+  #[test]
+  fn ordered_scope_results_preserve_insertion_order_when_keys_tie() {
+    let first = TrackingScopeFact {
+      kind: TrackingScopeKind::Computed,
+      callee: "computed".into(),
+      span: span(10),
+      reads: Vec::new(),
+      writes: Vec::new(),
+      assignment_only: false,
+      binding: Some("first".into()),
+      uncertain_accesses: Vec::new(),
+      unknown_calls: Vec::new(),
+      evaluation_gaps: Vec::new(),
+      follow_truncated: false,
+    };
+    let second = TrackingScopeFact { binding: Some("second".into()), ..first.clone() };
+    let rows =
+      explain_tracking_scopes_ordered(vec![("z.ts", &first), ("a.ts", &second), ("a.ts", &first)]);
+    let labels =
+      rows.iter().map(|row| (row.module_id.as_str(), row.binding.as_deref())).collect::<Vec<_>>();
+    assert_eq!(
+      labels,
+      [("a.ts", Some("second")), ("a.ts", Some("first")), ("z.ts", Some("first"))]
+    );
   }
 
   #[test]
