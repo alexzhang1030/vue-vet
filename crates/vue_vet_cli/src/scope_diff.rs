@@ -1,12 +1,13 @@
 //! Compare the existing static evidence for one named scope in two checkouts.
-use std::{
-  collections::{BTreeMap, BTreeSet},
-  fmt::Write,
-};
+use std::fmt::Write;
 
-use vue_vet_core::{ScopeExplain, ScopeExplainDep, ScopeTrackReason};
+use serde::Serialize;
 
+use vue_vet_core::{ScopeExplain, ScopeExplainDep};
+
+#[derive(Serialize)]
 pub struct ScopeDiff<'a> {
+  schema_version: u8,
   module_id: &'a str,
   kind: &'a str,
   binding: &'a str,
@@ -18,9 +19,19 @@ pub struct ScopeDiff<'a> {
 }
 
 type ReadList<'a> = Vec<&'a ScopeExplainDep>;
-type PathKey<'a> = (&'a str, Option<&'a str>);
+fn unpairable(read: &ScopeExplainDep) -> bool {
+  read.binding.contains('@') || read.guard_evidence.iter().any(|guard| guard.binding.contains('@'))
+}
 
-#[derive(Clone, Copy)]
+fn take_path<'a>(rows: &mut &'a [ScopeExplainDep], path: &str) -> &'a [ScopeExplainDep] {
+  let count = rows.iter().take_while(|read| read.path == path).count();
+  let (current, rest) = rows.split_at(count);
+  *rows = rest;
+  current
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Change {
   TrackingEvidenceAdded,
   TrackingEvidenceRemoved,
@@ -29,15 +40,6 @@ enum Change {
 }
 
 impl Change {
-  const fn code(self) -> &'static str {
-    match self {
-      Self::TrackingEvidenceAdded => "tracking_evidence_added",
-      Self::TrackingEvidenceRemoved => "tracking_evidence_removed",
-      Self::EvidenceChanged => "evidence_changed",
-      Self::Unknown => "unknown",
-    }
-  }
-
   const fn label(self) -> &'static str {
     match self {
       Self::TrackingEvidenceAdded => "tracking evidence added",
@@ -50,6 +52,7 @@ impl Change {
   }
 }
 
+#[derive(Serialize)]
 struct PathChange<'a> {
   binding: &'a str,
   property: Option<&'a str>,
@@ -58,6 +61,8 @@ struct PathChange<'a> {
   after: ReadList<'a>,
 }
 
+// The opt-in compare path is not part of a normal scan.
+#[cold]
 pub fn compare<'a>(
   before: &'a [ScopeExplain],
   after: &'a [ScopeExplain],
@@ -78,44 +83,45 @@ pub fn compare<'a>(
     return Err("--scope-before requires the same module, binding, scope kind and callee");
   }
 
-  let mut paths = BTreeMap::<PathKey<'a>, (ReadList<'a>, ReadList<'a>)>::new();
-  let mut excluded = BTreeSet::new();
-  let (mut before_unpaired, mut after_unpaired) = (false, false);
-  for (scope, unpaired, is_after) in
-    [(before, &mut before_unpaired, false), (after, &mut after_unpaired, true)]
-  {
-    for read in scope.tracks.iter().chain(&scope.does_not_track) {
-      let key = (read.binding.as_str(), read.property.as_deref());
-      if read.binding.contains('@')
-        || read.guard_evidence.iter().any(|guard| guard.binding.contains('@'))
-      {
-        excluded.insert(key);
-        *unpaired = true;
-        continue;
-      }
-      let (before, after) = paths.entry(key).or_default();
-      if is_after {
-        after.push(read);
-      } else {
-        before.push(read);
-      }
+  let before_unpaired = before.tracks.iter().chain(&before.does_not_track).any(unpairable);
+  let after_unpaired = after.tracks.iter().chain(&after.does_not_track).any(unpairable);
+  let mut changes = Vec::new();
+
+  // The explain payload already sorts each read list by path. Merge their
+  // frontiers so the comparison doesn't build a second sorted index.
+  let mut streams = [
+    before.tracks.as_slice(),
+    before.does_not_track.as_slice(),
+    after.tracks.as_slice(),
+    after.does_not_track.as_slice(),
+  ];
+  while let Some(path) = streams.iter().filter_map(|s| s.first()).map(|r| r.path.as_str()).min() {
+    let [old_tracks, old_nontracking, new_tracks, new_nontracking] =
+      streams.each_mut().map(|rows| take_path(rows, path));
+    let old = [old_tracks, old_nontracking];
+    let new = [new_tracks, new_nontracking];
+    let mut reads = old.into_iter().chain(new).flatten();
+    let Some(first) = reads.next() else { continue };
+    if unpairable(first) || reads.any(unpairable) {
+      continue;
+    }
+    if let Some(change) = change_for(
+      old,
+      new,
+      before.analysis_complete && !before_unpaired,
+      after.analysis_complete && !after_unpaired,
+    ) {
+      changes.push(PathChange {
+        binding: &first.binding,
+        property: first.property.as_deref(),
+        change,
+        before: old.into_iter().flatten().collect(),
+        after: new.into_iter().flatten().collect(),
+      });
     }
   }
-
-  let changes = paths
-    .into_iter()
-    .filter(|(key, _)| !excluded.contains(key))
-    .filter_map(|((binding, property), (old, new))| {
-      let change = change_for(
-        &old,
-        &new,
-        before.analysis_complete && !before_unpaired,
-        after.analysis_complete && !after_unpaired,
-      )?;
-      Some(PathChange { binding, property, change, before: old, after: new })
-    })
-    .collect();
   Ok(ScopeDiff {
+    schema_version: 1,
     module_id: &after.module_id,
     kind: &after.kind,
     binding,
@@ -126,75 +132,54 @@ pub fn compare<'a>(
   })
 }
 
-const fn is_tracked(read: &ScopeExplainDep) -> bool {
-  matches!(read.reason, ScopeTrackReason::Unconditional | ScopeTrackReason::Conditional)
-}
-
 fn change_for(
-  before: &[&ScopeExplainDep],
-  after: &[&ScopeExplainDep],
+  before: [&[ScopeExplainDep]; 2],
+  after: [&[ScopeExplainDep]; 2],
   before_complete: bool,
   after_complete: bool,
 ) -> Option<Change> {
-  if evidence_key(before) == evidence_key(after) {
+  if includes_evidence(before, after) && includes_evidence(after, before) {
     return None;
   }
-  match (before.iter().any(|r| is_tracked(r)), after.iter().any(|r| is_tracked(r))) {
-    (false, true) => {
+  let [before_tracked, _] = before;
+  let [after_tracked, _] = after;
+  match (before_tracked.is_empty(), after_tracked.is_empty()) {
+    (true, false) => {
       Some(if before_complete { Change::TrackingEvidenceAdded } else { Change::Unknown })
     }
-    (true, false) => {
+    (false, true) => {
       Some(if after_complete { Change::TrackingEvidenceRemoved } else { Change::Unknown })
     }
     _ => Some(Change::EvidenceChanged),
   }
 }
 
-type GuardKey<'a> = (PathKey<'a>, u8);
-type EvidenceKey<'a> = (ScopeTrackReason, BTreeSet<GuardKey<'a>>);
-
 /// Compare facts without byte offsets or wording; moving lines is not a dependency change.
-fn evidence_key<'a>(reads: &[&'a ScopeExplainDep]) -> BTreeSet<EvidenceKey<'a>> {
-  reads
-    .iter()
-    .map(|read| {
-      let guards = read
-        .guard_evidence
-        .iter()
-        .map(|g| ((g.binding.as_str(), g.property.as_deref()), g.role as u8))
-        .collect();
-      (read.reason, guards)
-    })
-    .collect()
+fn includes_evidence(left: [&[ScopeExplainDep]; 2], right: [&[ScopeExplainDep]; 2]) -> bool {
+  left.into_iter().flatten().all(|a| {
+    right
+      .into_iter()
+      .flatten()
+      .any(|b| a.reason == b.reason && includes_guards(a, b) && includes_guards(b, a))
+  })
+}
+
+fn includes_guards(left: &ScopeExplainDep, right: &ScopeExplainDep) -> bool {
+  left.guard_evidence.iter().all(|a| {
+    right
+      .guard_evidence
+      .iter()
+      .any(|b| a.binding == b.binding && a.property == b.property && a.role == b.role)
+  })
 }
 
 impl ScopeDiff<'_> {
+  #[cold]
   pub fn render_json(&self) -> Result<String, serde_json::Error> {
-    let changes = self
-      .changes
-      .iter()
-      .map(|change| {
-        serde_json::json!({
-          "binding": change.binding,
-          "property": change.property,
-          "change": change.change.code(),
-          "before": change.before,
-          "after": change.after,
-        })
-      })
-      .collect::<Vec<_>>();
-    serde_json::to_string_pretty(&serde_json::json!({
-      "schema_version": 1,
-      "module_id": self.module_id,
-      "kind": self.kind,
-      "binding": self.binding,
-      "before": self.before,
-      "after": self.after,
-      "unpaired_offset_paths": self.unpaired_offset_paths,
-      "changes": changes,
-    }))
+    serde_json::to_string_pretty(self)
   }
 
+  #[cold]
   pub fn render_text(&self) -> String {
     let mut text =
       format!("static tracking changes: {}:{} ({})\n", self.module_id, self.binding, self.kind);
