@@ -23,6 +23,8 @@ mod progress;
 mod reactivity_tui;
 mod report;
 mod scope_diff;
+#[cfg(feature = "patch-verifier")]
+mod verify_reactivity;
 
 use explain::{run_explain, run_explain_scope};
 use fixes::{FixMode, FixOutcome, execute_safe_edits};
@@ -183,6 +185,15 @@ struct Cli {
     help = "Compare one named tracking scope against the same scope in a base checkout"
   )]
   scope_before: Option<PathBuf>,
+
+  #[cfg(feature = "patch-verifier")]
+  #[arg(
+    long,
+    value_name = "BASE_PATH",
+    conflicts_with_all = ["explain", "explain_scope", "scope_before", "lsp", "mcp", "diff", "baseline", "print_config", "print_graph", "print_reactivity", "reactivity_tui", "list_rules", "fix_dry_run", "fix_safe", "write_baseline"],
+    help = "Verify static tracking evidence for a bounded set of scopes affected by a base/head patch (JSON)"
+  )]
+  verify_reactivity_before: Option<PathBuf>,
 
   #[arg(
     long,
@@ -432,6 +443,10 @@ fn main() -> ExitCode {
   }
   if let Some(query) = cli.explain_scope.as_deref() {
     return run_explain_scope(&cli, query);
+  }
+  #[cfg(feature = "patch-verifier")]
+  if let Some(base) = &cli.verify_reactivity_before {
+    return verify_reactivity::run(&cli, base, &selected_groups);
   }
   let (session, mut progress) = match open_session(&cli, &selected_groups) {
     Ok(opened) => opened,

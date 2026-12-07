@@ -14,6 +14,9 @@ description = "A Rust-native health check for Vue and Nuxt codebases"
 [lints]
 workspace = true
 
+[features]
+patch-verifier = ["vue_vet_session/patch-verifier"]
+
 [dependencies]
 atomic-write-file.workspace = true
 clap.workspace = true

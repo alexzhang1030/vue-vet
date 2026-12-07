@@ -507,6 +507,30 @@ impl ProjectSession {
     crate::explain::explain_scope(self, query)
   }
 
+  /// Comparison inputs captured by the scan plus excluded, visible source files.
+  /// An inventory cut is inconclusive; it must not certify an empty change set.
+  ///
+  /// # Errors
+  /// Returns when no current analysis is committed or an input cannot be read.
+  #[cfg(feature = "patch-verifier")]
+  #[cold]
+  pub fn verification_inventory(
+    &self,
+  ) -> Result<crate::discovery::VerificationInventory, SessionError> {
+    let core = self.lock_core()?;
+    if core.revision != core.committed_revision {
+      return Err(SessionError::message("verification requires a current analysis"));
+    }
+    let inputs = core
+      .inputs
+      .snapshot
+      .as_ref()
+      .map(Arc::clone)
+      .ok_or_else(|| SessionError::message("verification requires analyzed inputs"))?;
+    drop(core);
+    crate::discovery::verification_inventory(&inputs, self.root.as_path())
+  }
+
   /// Compare-only branch and direct helper evidence from committed sources.
   #[must_use]
   pub fn scoped_evidence(

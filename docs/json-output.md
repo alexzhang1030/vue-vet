@@ -633,3 +633,50 @@ replace it or silently omit lower-priority findings.
 
 Configuration, graph debug output, cache files, and baselines remain
 independently versioned formats.
+
+## Patch-level tracking verification
+
+This experimental verifier is available only in a source build with the
+`patch-verifier` Cargo feature. The default npm package and release binary
+do not include the flag. Pin the tool checkout to a reviewed commit and use
+the Rust toolchain specified by that checkout:
+
+```sh
+cargo run --locked --manifest-path "$VUE_VET_SOURCE/Cargo.toml" \
+  -p vue-vet --features patch-verifier -- ./head --verify-reactivity-before ./base
+```
+
+The initial build compiles the tool; cache Cargo's build directory in
+automation if appropriate. The command emits JSON and needs no scope query. It compares
+changed Vue/JS/TS sources and their direct importing dependents, using the
+ordinary tracer's facts and the scoped comparison model. It is not a second
+analyzer or a runtime test. Both checkouts must be directories. The verifier
+reads their live filesystem contents, including untracked source files;
+staging identical files does not change the result. It does not use the Git
+index or ordinary `--diff` mode. Unrelated unchanged scopes are not evaluated.
+
+- Exit **0** / `unchanged_within_model`: at least one affected scope was
+  compared, all selected proof was conclusive, and no comparable tracking
+  evidence changed. This asserts only the supported model, not runtime
+  equivalence, favorable scheduling, or absence of unrelated lint problems.
+- Exit **1** / `changed`: there is a proved static tracking-evidence change.
+  Inspect `scopes[].changes` for binding/property, reasons, before/after
+  reads, guard spans and normalized predicates. `before_source` and
+  `after_source` identify the actual file of those spans; an extracted
+  helper may reside in a different file from the matched caller.
+- Exit **2** / `unknown`: no proved change, but some required evidence is
+  missing or ambiguous, no scope could be compared, or an analysis limit
+  was reached. Missing counterparts, unsupported helpers/predicates,
+  changed skipped sources, unresolved effects of a direct import, and a
+  known dependency frontier beyond one hop are not successful proof.
+
+The top-level `schema_version` is **1**. `model_complete` is false if
+any part is inconclusive, even when other proved changes produce exit 1.
+`problems` records file/workspace reasons; `scopes` records per-scope
+results in deterministic graph order (base candidates followed by head-only candidates). The
+inventory covers recognized source extensions, resolver/manifest inputs
+and visible excluded sources, skipping `.git` and `node_modules`. Limits
+are 64 affected files, 128 scope identities, 512 modeled reads per scope,
+256 direct links, 256 problems, 4,096 inventoried inputs and 32 MiB of input bytes (with a cap of 16,384
+visited entries). `truncated` means the retained model is not a complete
+verification. Ordinary scans and `--scope-before` retain their contracts.

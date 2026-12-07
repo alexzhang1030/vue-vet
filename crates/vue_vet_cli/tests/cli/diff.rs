@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::helpers::{Command, TempProject, Value, fs};
+use super::helpers::{Command, TempProject, Value, fs, git};
 
 const RULE: &str = "vue-vet/reactivity/no-after-await-watch-effect-dependency";
 const CONSUMER: &str = r"<script setup lang='ts'>
@@ -25,24 +25,6 @@ watchEffect(async () => {
 <template><p>Local</p></template>";
 const PLAIN: &str = "export const useSearch = () => ({ value: 'first' })\n";
 const REF: &str = "import { ref } from 'vue'\nexport const useSearch = () => ref('first')\n";
-
-fn git(root: &Path, args: &[&str]) -> String {
-  let output = Command::new("git")
-    .current_dir(root)
-    .args([
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "-c",
-      "commit.gpgsign=false",
-    ])
-    .args(args)
-    .output();
-  let output = output.ok().filter(|output| output.status.success());
-  assert!(output.is_some(), "fixture git command failed: {args:?}");
-  output.map_or_else(String::new, |output| String::from_utf8_lossy(&output.stdout).trim().into())
-}
 
 #[expect(clippy::panic, reason = "subprocess failure must fail the integration test")]
 fn vet_output(root: &Path, format: &str, args: &[&str], expected: i32) -> Vec<u8> {
