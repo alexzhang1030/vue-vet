@@ -13,28 +13,35 @@ use vue_vet_core::{ReactiveGuardRole, ScopeExplain, ScopeExplainDep, SourceSpan}
 use super::{ModuleSource, reads::guard_snapshot_read, summary::visit_module_semantic};
 
 /// Read offsets and conditions for one already explained scope. Failure to
-/// match source/guards is unknown, never evidence of missing tracking.
+/// match source or guards is unknown, never evidence of missing tracking.
 #[cold]
 pub fn scoped_conditions(module: &ModuleSource, scope: &ScopeExplain) -> Vec<(usize, String)> {
   let mut result = Vec::new();
-  if !scope.tracks.iter().any(has_branch) {
-    return result;
-  }
-  if visit_module_semantic(module, &mut |semantic| {
-    for read in scope.tracks.iter().filter(|read| has_branch(read)) {
-      if let Some(condition) = condition_for(semantic, module.source_offset, scope.span, read) {
-        result.push((read.span.offset, condition));
-      }
-    }
-  })
-  .is_err()
+  if scope.tracks.iter().any(has_branch)
+    && visit_module_semantic(module, &mut |semantic| {
+      conditions_in(semantic, module.source_offset, scope, &mut result);
+    })
+    .is_err()
   {
     result.clear();
   }
   result
 }
 
-fn has_branch(read: &ScopeExplainDep) -> bool {
+pub(super) fn conditions_in(
+  semantic: &Semantic<'_>,
+  base: usize,
+  scope: &ScopeExplain,
+  result: &mut Vec<(usize, String)>,
+) {
+  for read in scope.tracks.iter().filter(|read| has_branch(read)) {
+    if let Some(condition) = condition_for(semantic, base, scope.span, read) {
+      result.push((read.span.offset, condition));
+    }
+  }
+}
+
+pub(super) fn has_branch(read: &ScopeExplainDep) -> bool {
   read.guard_evidence.iter().any(|guard| guard.role == ReactiveGuardRole::BranchTest)
 }
 
@@ -197,7 +204,7 @@ impl PredicateWriter<'_, '_> {
   }
 }
 
-fn operand<'a, 'b>(mut expr: &'a Expression<'b>) -> &'a Expression<'b> {
+pub(super) fn operand<'a, 'b>(mut expr: &'a Expression<'b>) -> &'a Expression<'b> {
   while let Expression::ParenthesizedExpression(paren) = expr {
     expr = &paren.expression;
   }

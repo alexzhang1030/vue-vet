@@ -88,22 +88,25 @@ pub fn run_explain_scope(cli: &Cli, query: &str) -> ExitCode {
     if crate::flag_enabled(cli.cache.cache_stats) {
       eprintln!("vue-vet base cache: {before_cache_status}");
     }
-    let before_conditions = if let [scope] = before.as_slice() {
-      before_session.scoped_conditions(scope)
-    } else {
-      Vec::new()
-    };
-    let after_conditions =
-      if let [scope] = explains.as_slice() { session.scoped_conditions(scope) } else { Vec::new() };
+    let (before_conditions, before_helper) = before_session.scoped_evidence(&before);
+    let (after_conditions, after_helper) = session.scoped_evidence(&explains);
     return match crate::scope_diff::compare(
       &before,
       &explains,
       [&before_conditions, &after_conditions],
     ) {
-      Ok(diff) if matches!(cli.format, OutputFormat::Json) => {
-        print_explain(cli, diff.render_json())
+      Ok(mut diff) => {
+        if let Some((before_helper, after_helper)) =
+          before_helper.as_ref().zip(after_helper.as_ref())
+        {
+          diff.attach_helper(before_helper, after_helper);
+        }
+        if matches!(cli.format, OutputFormat::Json) {
+          print_explain(cli, diff.render_json())
+        } else {
+          print_explain(cli, Ok(diff.render_text()))
+        }
       }
-      Ok(diff) => print_explain(cli, Ok(diff.render_text())),
       Err(error) => operational_failure(cli, error),
     };
   }

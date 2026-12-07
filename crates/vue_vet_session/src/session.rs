@@ -92,6 +92,28 @@ struct SessionCore {
   last_snapshot: Option<Arc<AnalysisSnapshot>>,
 }
 
+fn scope_module(
+  snapshot: &crate::discovery::WorkspaceInputSnapshot,
+  module_id: &str,
+) -> Option<vue_vet_reactivity::ModuleSource> {
+  let ordinary = module_id.strip_suffix("#script");
+  let file_id = ordinary.unwrap_or(module_id);
+  let input = snapshot.sources.iter().find(|input| input.file_id.as_str() == file_id)?;
+  match &input.kind {
+    crate::discovery::SourceKind::Vue => {
+      vue_vet_vize::scope_script_source(Path::new(file_id), &input.source, ordinary.is_some())
+    }
+    crate::discovery::SourceKind::Script { language } => {
+      Some(vue_vet_reactivity::ModuleSource::standalone(
+        file_id,
+        Arc::clone(&input.source),
+        language.as_str(),
+        vue_vet_core::ScriptKind::Script,
+      ))
+    }
+  }
+}
+
 struct PreparedAnalysis {
   revision: u64,
   input: Arc<WorkspaceInputSnapshot>,
@@ -485,38 +507,47 @@ impl ProjectSession {
     crate::explain::explain_scope(self, query)
   }
 
-  /// Branch conditions are computed only for an explicit two-checkout review.
-  /// Use the same immutable discovery input as the explained scope, not a
-  /// fresh disk read which may have drifted from the graph's spans.
+  /// Compare-only branch and direct helper evidence from committed sources.
   #[must_use]
-  pub fn scoped_conditions(&self, scope: &ScopeExplain) -> Vec<(usize, String)> {
-    let Ok(core) = self.lock_core() else { return Vec::new() };
-    let Some(snapshot) = core.inputs.snapshot.as_ref().map(Arc::clone) else {
-      return Vec::new();
+  pub fn scoped_evidence(
+    &self,
+    scopes: &[ScopeExplain],
+  ) -> (Vec<(usize, String)>, Option<vue_vet_reactivity::ScopedHelper>) {
+    let [scope] = scopes else { return Default::default() };
+    let Ok(core) = self.lock_core() else { return Default::default() };
+    if core.revision != core.committed_revision {
+      return Default::default();
+    }
+    let (Some(snapshot), Some(analysis)) = (&core.inputs.snapshot, &core.last_snapshot) else {
+      return Default::default();
     };
+    let (snapshot, graph) = (Arc::clone(snapshot), Arc::clone(&analysis.graph));
     drop(core);
-    let ordinary = scope.module_id.strip_suffix("#script");
-    let file_id = ordinary.unwrap_or(&scope.module_id);
-    let Some(input) = snapshot.sources.iter().find(|input| input.file_id.as_str() == file_id)
-    else {
-      return Vec::new();
+    let Some(module) = scope_module(&snapshot, &scope.module_id) else {
+      return Default::default();
     };
-    let module = match &input.kind {
-      crate::discovery::SourceKind::Vue => {
-        vue_vet_vize::scope_script_source(Path::new(file_id), &input.source, ordinary.is_some())
+    let evidence = vue_vet_reactivity::scoped_evidence(&module, scope);
+    let helper = evidence.import.and_then(|call| {
+      let source_file = scope.module_id.strip_suffix("#script").unwrap_or(&scope.module_id);
+      let mut targets = graph.edges.iter().filter_map(|edge| {
+        if edge.kind == vue_vet_project::EdgeKind::Import
+          && edge.from.strip_prefix("file:") == Some(source_file)
+          && edge.specifier == call.specifier
+        {
+          edge.to.strip_prefix("file:")
+        } else {
+          None
+        }
+      });
+      let target = targets.next()?;
+      if target == source_file || targets.any(|other| other != target) {
+        return None;
       }
-      crate::discovery::SourceKind::Script { language } => {
-        Some(vue_vet_reactivity::ModuleSource::standalone(
-          file_id,
-          Arc::clone(&input.source),
-          language.as_str(),
-          vue_vet_core::ScriptKind::Script,
-        ))
-      }
-    };
-    module
-      .as_ref()
-      .map_or_else(Vec::new, |module| vue_vet_reactivity::scoped_conditions(module, scope))
+      let linked = graph.module_reactivity.iter().find(|module| module.id.as_str() == target)?;
+      let definition = scope_module(&snapshot, target)?;
+      vue_vet_reactivity::explain_scoped_helper(&definition, &linked.graph, call)
+    });
+    (evidence.conditions, helper)
   }
 
   /// Last committed snapshot when the workspace revision is unchanged.

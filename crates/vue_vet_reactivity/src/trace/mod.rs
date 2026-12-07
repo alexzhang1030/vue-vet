@@ -38,7 +38,9 @@ use vue_vet_core::{ReactiveBindingFact, ReactiveBindingKind, ReactivityGraph, Sc
 
 mod bindings;
 mod branch_explain;
+mod imported_explain;
 pub use branch_explain::scoped_conditions;
+pub use imported_explain::{ScopedEvidence, ScopedHelper, explain_scoped_helper, scoped_evidence};
 mod branch_hygiene;
 mod context;
 mod expr;

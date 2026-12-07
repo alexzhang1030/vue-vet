@@ -537,6 +537,20 @@ promise runtime subscriptions or scheduling behavior. Consumers requiring
 the original version-1 semantics should check `schema_version`; existing
 fields and change labels are retained.
 
+For a returned zero-argument call in an inline synchronous computed arrow
+getter, scope comparison can also follow a named relative import to the same
+directly exported synchronous function on both sides. If the helper's
+comparable evidence changes (or its predicate is unknown), optional
+`imported_helper` contains `caller_module_id` for the before/after `*_call`
+spans and `definition_module_id` for `*_definition`, read, and guard spans.
+Each span is still relative to its respective checkout. Compare the same
+exported name and module, not only a local alias. Re-exports, mutable
+definitions, proxy or opaque calls, conditional callers, and installed
+packages are not followed. No helper result does not prove read absence:
+the ordinary caller's unknown-call evidence is retained. The text label
+“bounded comparison via direct import” refers only to this extra evidence,
+not to completeness of the ordinary caller graph.
+
 ### JSON shape
 
 ```json
