@@ -90,7 +90,9 @@ vue-vet CLI
   `Arc<ModuleSource>` plus `retain_cached_modules`; when the retained entries
   were verified against the linking archive and nothing was dropped, only
   dirty surfaces need comparison. Revalidate membership and surfaces after
-  cold or invalidating passes; merge cached summaries only on a miss. Layers read
+  cold or invalidating passes; merge cached summaries only on a miss. A lone
+  input or seeded reparse runs directly in the caller's current pool context,
+  without a parallel dispatch; larger batches keep the same worker limits. Layers read
   `ModuleTraceState` and store `Arc<[Arc<ModuleReactivity>]>`;
   `LayeredInputKey.modules` is sorted by `ModuleId` so a leaf rebuild probes
   with binary search. Default CLI reports use count-only reactivity stats;

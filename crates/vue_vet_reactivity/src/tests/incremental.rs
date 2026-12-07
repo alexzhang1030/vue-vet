@@ -932,3 +932,60 @@ fn sparse_silent_count_excludes_newly_emitted_cached_consumers() {
   assert_eq!(second.stats.reused_graphs, 64);
   assert_eq!(state.cached_module_ids().count(), 66);
 }
+
+#[test]
+fn retained_single_seeded_edit_matches_cold_and_duplicate_keeps_first() {
+  let producer = ModuleSource::standalone(
+    "producer.ts",
+    "import { ref } from 'vue'; export const count = ref(0);",
+    "ts",
+    ScriptKind::Script,
+  );
+  let consumer = |script| ModuleSource::standalone("consumer.ts", script, "ts", ScriptKind::Script);
+  let initial = consumer(
+    "import { computed } from 'vue'; import { count } from './producer'; export const label = computed(() => count.value);",
+  );
+  let edited = consumer(
+    "import { computed } from 'vue'; import { count } from './producer'; export const label = computed(() => count.value + 1);",
+  );
+  let links = [ModuleLink {
+    from: "consumer.ts".into(),
+    specifier: "./producer".into(),
+    to: "producer.ts".into(),
+  }];
+  let mut state = ModuleTraceState::default();
+  let options = retain_options();
+  let initial = trace_modules_incremental_with_options(
+    &[producer.clone(), initial],
+    &links,
+    &options,
+    &mut state,
+  );
+  assert!(initial.issues.is_empty());
+  let update = trace_modules_incremental_with_options(
+    std::slice::from_ref(&edited),
+    &links,
+    &options,
+    &mut state,
+  );
+  assert!(update.issues.is_empty());
+  assert_eq!(update.stats.phase_one_succeeded, 1);
+  assert_eq!(update.stats.seeded_reparses, 1);
+  assert!(!update.stats.export_resolve_ran);
+  let cold = trace_modules(&[producer, edited.clone()], &links);
+  let expected = cold.as_ref().ok().and_then(|modules| modules.iter().find(|m| m.id == edited.id));
+  assert!(expected.is_some());
+  assert_eq!(update.modules.first().map(|m| &m.graph), expected.map(|m| &m.graph));
+
+  let unchanged = trace_modules_incremental_with_options(
+    &[edited, consumer("const = ;")],
+    &links,
+    &options,
+    &mut state,
+  );
+  assert!(matches!(unchanged.issues.as_slice(), [crate::TraceModulesError::DuplicateModule(id)]
+    if id.as_str() == "consumer.ts"));
+  assert_eq!(unchanged.stats.phase_one_succeeded, 1);
+  assert_eq!(unchanged.stats.phase_one_failed, 0);
+  assert_eq!(unchanged.stats.seeded_reparses, 0);
+}
