@@ -17,46 +17,51 @@ the fallback.
    repository's default `GITHUB_TOKEN` is not a cross-repository credential.
    Do not give this secret to untrusted PR jobs. Artifacts expire after 14 days;
    adopt a new reviewed artifact (or build from pinned source) when one expires.
-3. Copy this recipe into your job or save it as
-   `run-vue-vet-patch-verifier.sh`. Set `VUE_VET_REVISION`,
-   `VUE_VET_ARTIFACT_ID`, and `VUE_VET_ZIP_SHA256` to your reviewed pins.
-   Run `bash run-vue-vet-patch-verifier.sh ./base ./head` (Bash, curl, unzip,
-   and coreutils are required; Rust and Node are not).
+3. Provide the reviewed pins to the composite action below. For the standalone
+   command, set `VUE_VET_REVISION`, `VUE_VET_ARTIFACT_ID`, and
+   `VUE_VET_ZIP_SHA256` to the same values. Bash, curl, unzip, and coreutils
+   are required (the action also uses jq); Rust and Node are not.
 
-<!-- patch-verifier-consumer -->
-```bash
-#!/usr/bin/env bash
-(
-  set -eu
-  fail() { printf 'vue-vet artifact: %s\n' "$*" >&2; exit 3; }
-  [[ $# == 2 ]] || fail "usage: $0 BASE_DIR HEAD_DIR"
-  [[ $(uname -sm) == 'Linux x86_64' ]] || fail "requires Linux x86_64 with glibc"
-  [[ ${VUE_VET_ARTIFACT_ID:-} =~ ^[0-9]+$ ]] || fail "set the pinned artifact ID"
-  [[ ${VUE_VET_REVISION:-} =~ ^[0-9a-f]{40}$ ]] || fail "set the full build revision"
-  [[ ${VUE_VET_ZIP_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || fail "set the pinned ZIP SHA-256"
-  [[ -n ${VUE_VET_ACTIONS_TOKEN:-} ]] || fail "set an Actions: read token"
-  scratch=$(mktemp -d) || fail "could not create temporary directory"
-  trap 'rm -rf -- "$scratch"' EXIT
-  printf 'Authorization: Bearer %s\n' "$VUE_VET_ACTIONS_TOKEN" |
-    curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-      --connect-timeout 10 --max-time 25 --header @- --output "$scratch/artifact.zip" \
-      "https://api.github.com/repos/alexzhang1030/vue-vet/actions/artifacts/$VUE_VET_ARTIFACT_ID/zip" ||
-    fail "artifact download failed (check access and expiry)"
-  unset VUE_VET_ACTIONS_TOKEN GH_TOKEN GITHUB_TOKEN
-  (cd "$scratch"; printf '%s  artifact.zip\n' "$VUE_VET_ZIP_SHA256" | sha256sum --check --status) ||
-    fail "ZIP SHA-256 mismatch"
-  revision=$(unzip -p "$scratch/artifact.zip" REVISION) || fail "missing artifact revision"
-  [[ $revision == "$VUE_VET_REVISION" ]] || fail "build revision mismatch"
-  unzip -p "$scratch/artifact.zip" vue-vet-patch-verifier >"$scratch/vue-vet" ||
-    fail "missing verifier executable"
-  chmod 0700 "$scratch/vue-vet" || fail "could not prepare the verifier"
-  status=0
-  "$scratch/vue-vet" "$2" --verify-reactivity-before "$1" --format json || status=$?
-  (( status <= 2 )) || fail "verifier could not run (exit $status); check runtime compatibility"
-  exit "$status"
-)
+## Composite action
+
+Pin the action itself to a reviewed full commit SHA as well as pinning the
+artifact. Set `actions-token` to an existing read credential for the producer
+repository. Use the default step failure to gate a CI job:
+
+```yaml
+- name: Verify changed Vue tracking scopes
+  id: tracking
+  uses: alexzhang1030/vue-vet/.github/actions/verify-reactivity-patch@<reviewed-full-action-sha>
+  with:
+    base: ./base
+    head: ./head
+    artifact-id: '<exact-artifact-id>'
+    producer-revision: '<full-producer-commit>'
+    zip-sha256: '<ZIP-SHA-256-from-the-reviewed-run>'
+    actions-token: ${{ secrets.VUE_VET_ACTIONS_READ }}
 ```
-<!-- /patch-verifier-consumer -->
+
+The action exposes `exit-code` and `verdict`; it succeeds only for
+`0` / `unchanged_within_model`. `1` / `changed` and `2` / `unknown` also
+return the full original JSON at the private runner-local `report-path` but
+fail the action step. For example, a later step using `if: always()` can
+read those outputs; do not use `continue-on-error` as a pass without explicitly
+checking the verdict. `3` / `error` means artifact transport/validation or
+tool operation failed, with no verifier verdict or report path. JSON reports
+are limited to 64 MiB. The action accepts no fork PR or `pull_request_target`
+execution; expose consumer credentials only to trusted jobs anyway.
+
+## Standalone command
+
+To run outside Actions, copy the
+[small standalone script](../.github/actions/verify-reactivity-patch/consume.sh)
+from your reviewed, pinned Vue Vet checkout. It is the same consumer the
+action uses; the command does not fetch or run an install script:
+
+```sh
+bash ./consume.sh ./base ./head
+```
+
 
 The agent points it at two existing directories. A detached base worktree and
 the live head worktree are enough: untracked sources in the head are included.

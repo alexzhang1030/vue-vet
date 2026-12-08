@@ -1,0 +1,44 @@
+name: Verify Vue reactivity patch
+description: Compare two worktrees with a reviewed, pinned Linux Vue Vet artifact
+inputs:
+  base:
+    description: Base checkout directory
+    required: true
+  head:
+    description: Head checkout directory
+    required: true
+  artifact-id:
+    description: Exact artifact ID from the reviewed producer run
+    required: true
+  producer-revision:
+    description: Full Vue Vet commit expected in the archive
+    required: true
+  zip-sha256:
+    description: Expected ZIP SHA-256 recorded separately by the reviewed producer
+    required: true
+  actions-token:
+    description: An existing read-only Actions credential for alexzhang1030/vue-vet
+    required: true
+outputs:
+  exit-code:
+    description: 0 unchanged within model, 1 changed, 2 unknown, or 3 operational error
+    value: ${{ steps.verify.outputs.exit-code }}
+  verdict:
+    description: unchanged_within_model, changed, unknown, or error
+    value: ${{ steps.verify.outputs.verdict }}
+  report-path:
+    description: Local path to the original verified JSON; empty on operational error
+    value: ${{ steps.verify.outputs.report-path }}
+runs:
+  using: composite
+  steps:
+    - id: verify
+      shell: bash
+      env:
+        VUE_VET_BASE: ${{ inputs.base }}
+        VUE_VET_HEAD: ${{ inputs.head }}
+        VUE_VET_ARTIFACT_ID: ${{ inputs.artifact-id }}
+        VUE_VET_REVISION: ${{ inputs.producer-revision }}
+        VUE_VET_ZIP_SHA256: ${{ inputs.zip-sha256 }}
+        VUE_VET_ACTIONS_TOKEN: ${{ inputs.actions-token }}
+      run: bash "$GITHUB_ACTION_PATH/action.sh"
