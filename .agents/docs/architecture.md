@@ -323,6 +323,16 @@ fixture corpus — add a sibling module. Layouts for the adapter and surface
 crates are in their `README.md` files; the same rule applies there: `lib.rs`
 / `main.rs` stay façades.
 
+### Optional runtime hook recorder
+
+The [runtime browser helper](../../runtime/reactivity-tracer/README.md) is
+separate development tooling, not a rule engine or an alternative static
+tracer. It observes only explicitly attached Vue dev hooks during one
+caller-started window. Keep trigger notifications, measured body entries,
+and Vue update callbacks distinct. A missing event target is unknown; never
+infer it from later reads. The export contains bounded metadata, not app state,
+and does not integrate with the CLI reports or production instrumentation.
+
 ## `vue_vet_project` pipeline (crate layout)
 
 The project crate is an **explicit stage pipeline**. `lib.rs` is a thin

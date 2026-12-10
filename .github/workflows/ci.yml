@@ -51,6 +51,18 @@ jobs:
       - name: Verify PR-gate adoption example
         working-directory: examples/pr-gate-watch-effect
         run: npm ci --ignore-scripts && node demo.mjs --workflow
+      - name: Verify opt-in Vue runtime tracer in Chromium
+        working-directory: runtime/reactivity-tracer
+        run: |
+          npm ci --ignore-scripts
+          chrome_dir="$(mktemp -d "$RUNNER_TEMP/vue-vet-chrome.XXXXXX")"
+          curl --fail --silent --show-error --location \
+            https://storage.googleapis.com/chrome-for-testing-public/149.0.7827.55/linux64/chrome-headless-shell-linux64.zip \
+            --output "$chrome_dir/chrome.zip"
+          printf '410c9407d5de3fea80d9398666be06f2aa09154a3fa7b327dc254e336bb4c4b7  %s\n' \
+            "$chrome_dir/chrome.zip" | sha256sum --check
+          unzip -q "$chrome_dir/chrome.zip" -d "$chrome_dir"
+          VUE_VET_CHROMIUM="$chrome_dir/chrome-headless-shell-linux64/chrome-headless-shell" npm test
 
   compat:
     name: Compatibility matrix
